@@ -201,6 +201,7 @@ First: make your change on a feature branch, commit, and push it. Then:
 | `npm run deploy:app -- <version\|patch\|minor\|major>` | An app change (or to ship a Worker change to app users). Bumps the installer version, commits, pushes, opens a PR — then **waits for you to merge**, and once merged tags `installer-v…` so CI builds, signs, and publishes. |
 | `npm run deploy:all -- <app-version> <worker-version>` | Both at once, in one PR. |
 | `npm run deploy:tag -- <version>` | Finisher: tag `installer-v<version>` on the current `origin/main`. Use it if you Ctrl-C'd the wait and merged later. |
+| **Actions → Release tag → Run workflow** | The same finisher without a checkout (from the browser or phone): checks `main` is at that version, tags it, and starts the installer release. |
 
 The scripts require a clean working tree (commit first), tag `origin/main`'s exact commit after fetching (never local `main`), and verify the merged version matches before tagging. Version args accept an explicit `x.y.z` or a `patch`/`minor`/`major` keyword. Prefix any command with `DRY_RUN=1` to preview without touching git or GitHub.
 
@@ -210,7 +211,7 @@ For a Worker change meant for everyone, `deploy:all` is the one-shot; the [Worke
 
 The app can update a user's deployed Worker in place (preserving their memories, password, and connections). It decides whether an update is available by comparing the version the deployed Worker reports at `GET /health` against the version this app bundles.
 
-The source of truth is a single constant, **`SB_VERSION`** in `src/env.ts`, echoed by `/health`. The installer's bundle step reads that same constant into its manifest, so both sides always agree. No version number is repeated here on purpose: this section once said `src/index.ts` and `2.0.0` long after both had moved on, and `scripts/release.mjs` carries a comment about the invocation failures that drift caused.
+The source of truth is a single constant, **`SB_VERSION`** in `src/env.ts`, echoed by `/health` and by MCP initialize (`serverInfo.version`). The installer's bundle step reads that same constant into its manifest, so the Worker, a connecting AI tool, and the bundled app agree. The desktop app version files carry that same number, and `test/unit/version-consistency.test.ts` fails if they differ. No version number is repeated here on purpose: this section once said `src/index.ts` and `2.0.0` long after both had moved on, and `scripts/release.mjs` carries a comment about the invocation failures that drift caused.
 
 To ship a Worker change:
 

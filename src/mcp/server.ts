@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveConfig, type Config } from "../config";
 import { registerMemoryExplorer, memoryExplorerMetadata, memoryCards } from "../ui/memory-explorer";
 import { z } from "zod";
-import type { Env } from "../env";
+import { SB_VERSION, type Env } from "../env";
 import { RECALL_MAX_TOP_K, SEMANTIC_UNAVAILABLE_DETAIL, VECTORIZE_FIX_HINT } from "../constants";
 import { buildEntryFilterQuery, captureEntry } from "../capture/entry";
 import { COUNTERPARTY_NAME_MAX_CHARS, partitionIgnoredTags, t7ReplyText, validateT7Capture, type T7CaptureInput } from "../capture/t7-capture";
@@ -359,7 +359,7 @@ export function buildMcpServer(
   clientProps?: McpClientProps,
   bearer?: string | null,
 ): McpServer {
-  const server = new McpServer({ name: "second-brain", version: "4.0.0" });
+  const server = new McpServer({ name: "second-brain", version: SB_VERSION });
   registerMemoryExplorer(server);
   registerWorkflowResources(server);
 
