@@ -54,6 +54,12 @@ CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
 -- the same index at runtime for brains that were migrated before it existed.
 CREATE INDEX IF NOT EXISTS idx_edges_weight ON edges(weight DESC);
 
+-- The legacy '' backfill in ensureTenantBootstrap runs on every cold isolate and would scan all
+-- of edges each time. Partial on the literal '' it filters for: empty once backfilled, and an
+-- edge insert always stamps a real workspace_id, so it costs no write per insert. Must stay in
+-- step with src/db/init.ts.
+CREATE INDEX IF NOT EXISTS idx_edges_legacy_workspace ON edges(workspace_id) WHERE workspace_id = '';
+
 -- Candidate pairs for the weekly insight pass. Must stay in step with
 -- src/db/init.ts, which creates the same objects at runtime for brains that
 -- were migrated before this existed.
@@ -438,4 +444,39 @@ CREATE TRIGGER IF NOT EXISTS entry_counts_delete
     BEGIN
       INSERT INTO entry_counts (workspace_id, n) VALUES (OLD.workspace_id, -1)
       ON CONFLICT(workspace_id) DO UPDATE SET n = n - 1;
+    END;
+
+-- Exact per-workspace, per-tag occurrence counts, read by GET /stats for top_tags instead of a
+-- json_each scan of every entry. Same ownership as entry_counts above: table, three triggers and
+-- the seed created together. Must stay in step with src/db/init.ts. A row reaching n = 0 is kept;
+-- readers sum n and drop non-positive totals. json_valid keeps a malformed tags value from failing
+-- an entries write. The update trigger fires only when tags or workspace_id change.
+CREATE TABLE IF NOT EXISTS tag_counts (workspace_id TEXT NOT NULL, tag TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (workspace_id, tag)) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS tag_counts_insert
+    AFTER INSERT ON entries
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT NEW.workspace_id, value, 1 FROM json_each(CASE WHEN json_valid(NEW.tags) THEN NEW.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n + 1;
+    END;
+
+CREATE TRIGGER IF NOT EXISTS tag_counts_update
+    AFTER UPDATE OF tags, workspace_id ON entries
+    WHEN OLD.tags IS NOT NEW.tags OR OLD.workspace_id IS NOT NEW.workspace_id
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT OLD.workspace_id, value, -1 FROM json_each(CASE WHEN json_valid(OLD.tags) THEN OLD.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n - 1;
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT NEW.workspace_id, value, 1 FROM json_each(CASE WHEN json_valid(NEW.tags) THEN NEW.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n + 1;
+    END;
+
+CREATE TRIGGER IF NOT EXISTS tag_counts_delete
+    AFTER DELETE ON entries
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT OLD.workspace_id, value, -1 FROM json_each(CASE WHEN json_valid(OLD.tags) THEN OLD.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n - 1;
     END;

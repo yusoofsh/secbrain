@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { initializeDatabase, resetDatabaseInit } from "../../src/db/init";
 import {
   ENTRY_COUNTS_TABLE_DDL, ENTRY_COUNTS_INSERT_TRIGGER_DDL, ENTRY_COUNTS_UPDATE_TRIGGER_DDL, ENTRY_COUNTS_DELETE_TRIGGER_DDL,
+  TAG_COUNTS_TABLE_DDL, TAG_COUNTS_INSERT_TRIGGER_DDL, TAG_COUNTS_UPDATE_TRIGGER_DDL, TAG_COUNTS_DELETE_TRIGGER_DDL,
 } from "../../src/db/init";
 import { hashToken, resolveIdentityFromToken } from "../../src/lib/identity";
 import { makeMemoryKV, makeTestEnv } from "../helpers/make-env";
@@ -70,6 +71,8 @@ const FTS_TRIGGERS = ["entries_fts_insert", "entries_fts_update", "entries_fts_d
 // POST_COLUMN_OBJECTS (the triggers reference entries.workspace_id, which
 // arrives by ALTER on a legacy brain, so the batch runs after that ALTER).
 const ENTRY_COUNTS_TRIGGERS = ["entry_counts_insert", "entry_counts_update", "entry_counts_delete"];
+// tag_counts and its three triggers: same ownership rule as entry_counts, created in their own batch.
+const TAG_COUNTS_TRIGGERS = ["tag_counts_insert", "tag_counts_update", "tag_counts_delete"];
 const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", "edges", "idx_edges_source", "idx_edges_target", "idx_edges_weight", "insight_candidates", "idx_insight_candidates_queue",
   // Team edition (v3). idx_entries_workspace_created is deliberately last-applied
   // (POST_COLUMN_OBJECTS): it indexes a column that arrives via ALTER.
@@ -85,6 +88,8 @@ const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", 
   "idx_entries_when", "idx_entries_task", "idx_entries_insight", "idx_entries_stale",
   // Decision ledger and standing memory (T-0089.7.1, T-0089.7.2): partial indexes, post-column.
   "idx_entries_ledger", "idx_entries_standing",
+  // Partial index behind the legacy edges backfill: post-column like the entries ones.
+  "idx_edges_legacy_workspace",
   // Web Push subscriptions.
   "push_subscriptions", "idx_push_subscriptions_workspace",
   // Sampled recall log (T-0089.5.2 Part A).
@@ -95,9 +100,11 @@ const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", 
   "entries_fts_vocab",
   "entries_fts",
   "entry_counts",
+  "tag_counts",
   ...PROMPT_CAPSULE_TRIGGERS,
   ...FTS_TRIGGERS,
-  ...ENTRY_COUNTS_TRIGGERS];
+  ...ENTRY_COUNTS_TRIGGERS,
+  ...TAG_COUNTS_TRIGGERS];
 // Columns in the base CREATE of entries since v3 — present on every brain init touches.
 const BASE_COLUMNS = ["id", "content", "tags", "source", "created_at", "vector_ids", "workspace_id", "actor_id"];
 /** Every object + column a fully-migrated brain reports through the probe. */
@@ -232,7 +239,8 @@ describe("initializeDatabase updated_at migration", () => {
     await initializeDatabase(env);
 
     expect(prepared.filter(s => !PROBE.test(s) && !s.startsWith("CREATE TRIGGER") && !s.startsWith("CREATE VIRTUAL TABLE")
-      && !s.startsWith("CREATE TABLE entry_counts") && !s.startsWith("INSERT INTO entry_counts"))).toEqual([]);
+      && !s.startsWith("CREATE TABLE entry_counts") && !s.startsWith("INSERT INTO entry_counts")
+      && !s.startsWith("CREATE TABLE tag_counts") && !s.startsWith("INSERT INTO tag_counts"))).toEqual([]);
     expect(touchesEntries(execd)).toEqual([]);
     // The rows are left NULL on purpose — readers coalesce updated_at to created_at.
     expect(rows.every(r => r.updated_at === null)).toBe(true);
@@ -306,9 +314,11 @@ describe("initializeDatabase updated_at migration", () => {
       // MOVED 79 -> 81 (cloud re-review MINOR, R22 crowd-out fix) by idx_entry_events_actor and idx_entry_events_held.
       // MOVED 81 -> 82 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
       // MOVED 82 -> 83 by entries_fts_vocab, the fts5vocab table that prices distillation's df counts.
-      expect(migrated).toBe(83); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
+      // MOVED 83 -> 84 by idx_edges_legacy_workspace, the partial index behind the legacy edges backfill.
+      // MOVED 84 -> 89 by tag_counts, its three triggers, and the GROUP BY seed (five prepared statements).
+      expect(migrated).toBe(89); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
       expect(execd.length + prepared.length).toBe(migrated + 3); // three probes total
-      expect(prepared).toHaveLength(16); // three probes plus thirteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed)
+      expect(prepared).toHaveLength(21); // three probes plus eighteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed, tag_counts + its three triggers + its seed)
       expect(touchesEntries(execd)).toEqual([]);
     });
 
@@ -344,7 +354,8 @@ describe("initializeDatabase updated_at migration", () => {
 
       expect(execd).toHaveLength(once);
       // MOVED 9 -> 14 (T-0065): entry_counts + its three triggers + its seed.
-      expect(prepared).toHaveLength(14); // one probe + thirteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed); no repeat work
+      // MOVED 14 -> 19: tag_counts + its three triggers + its seed.
+      expect(prepared).toHaveLength(19); // one probe + eighteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed, tag_counts + its three triggers + its seed); no repeat work
     });
 
     it("shares one in-flight promise across concurrent callers", async () => {
@@ -365,7 +376,8 @@ describe("initializeDatabase updated_at migration", () => {
       await initializeDatabase(env);
 
       // MOVED 10 -> 15 (T-0065): entry_counts + its three triggers + its seed.
-      expect(prepared).toHaveLength(15); // first probe + thirteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed) + second probe
+      // MOVED 15 -> 20: tag_counts + its three triggers + its seed.
+      expect(prepared).toHaveLength(20); // first probe + eighteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed, tag_counts + its three triggers + its seed) + second probe
     });
   });
 
@@ -678,7 +690,9 @@ describe("initializeDatabase against real SQLite", () => {
     // MOVED 73 -> 75 (cloud re-review MINOR, R22 crowd-out fix) by idx_entry_events_actor and idx_entry_events_held.
     // MOVED 75 -> 76 (R23, budget auditor BLOCK) by idx_entry_events_life_end.
     // MOVED 76 -> 77 by entries_fts_vocab.
-    expect(cold).toBe(77); // one probe, then the 76 statements a new brain needs
+    // MOVED 77 -> 78 by idx_edges_legacy_workspace.
+    // MOVED 78 -> 79 by tag_counts's creation batch (one batch call on real SQLite).
+    expect(cold).toBe(79); // one probe, then the 78 statements a new brain needs
     expect(d1.issued).toHaveLength(1);
     expect(d1.issued[0]).toMatch(PROBE);
   });
@@ -1271,6 +1285,19 @@ describe("initializeDatabase against real SQLite", () => {
     expect(stored.entry_counts_insert).toBe(strip(ENTRY_COUNTS_INSERT_TRIGGER_DDL));
     expect(stored.entry_counts_update).toBe(strip(ENTRY_COUNTS_UPDATE_TRIGGER_DDL));
     expect(stored.entry_counts_delete).toBe(strip(ENTRY_COUNTS_DELETE_TRIGGER_DDL));
+  });
+
+  it("tag_counts DDL in db/schema.sql matches src/db/init.ts exactly", async () => {
+    d1 = makeSqliteD1(); // schema.sql applied
+    const { results } = await d1.db.prepare(
+      `SELECT name, sql FROM sqlite_master WHERE name IN ('tag_counts','tag_counts_insert','tag_counts_update','tag_counts_delete')`,
+    ).all() as { results: { name: string; sql: string }[] };
+    const stored = Object.fromEntries(results.map(r => [r.name, r.sql]));
+    const strip = (ddl: string) => ddl.replace(/\bIF NOT EXISTS\s+/i, "");
+    expect(stored.tag_counts).toBe(strip(TAG_COUNTS_TABLE_DDL));
+    expect(stored.tag_counts_insert).toBe(strip(TAG_COUNTS_INSERT_TRIGGER_DDL));
+    expect(stored.tag_counts_update).toBe(strip(TAG_COUNTS_UPDATE_TRIGGER_DDL));
+    expect(stored.tag_counts_delete).toBe(strip(TAG_COUNTS_DELETE_TRIGGER_DDL));
   });
 
   it("survives two isolates migrating the same brain at once", async () => {

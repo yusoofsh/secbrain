@@ -165,6 +165,7 @@ describe("entry_counts triggers, against real SQLite", () => {
     // The prompt_capsule_entry_insert trigger adds exactly one more row
     // (prompt_capsule_revisions) on top of the plain-capture cost measured
     // above. Reconciles with the reviewer's probe: 10 for a capsule capture.
+    // tag_counts adds one more row per tag on the entry, and this entry carries one tag.
     const beforePlain = (await d1.db.prepare(`SELECT total_changes() AS n`).first() as { n: number }).n;
     await d1.db.prepare(
       `INSERT INTO entries (id, content, tags, source, created_at, vector_ids, workspace_id) VALUES ('plain', 'memory', '[]', 'api', 1, '[]', 'ws-a')`,
@@ -177,7 +178,7 @@ describe("entry_counts triggers, against real SQLite", () => {
     const afterCapsule = (await d1.db.prepare(`SELECT total_changes() AS n`).first() as { n: number }).n;
 
     expect(afterPlain - beforePlain).toBe(9);
-    expect(afterCapsule - afterPlain).toBe(10);
+    expect(afterCapsule - afterPlain).toBe(11);
   });
 });
 
