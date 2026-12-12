@@ -11,6 +11,7 @@ import { effectiveWriteTarget, layerOf, primaryCompanyWorkspaceId, readableWorks
 import { lookupActorLabels, resolveActorLabel } from "../lib/actors";
 import { ensureTenantBootstrap } from "../lib/tenancy";
 import { graceMs } from "../lib/ai";
+import { invalidateCachedStats, readCachedStats, writeCachedStats } from "../lib/stats-cache";
 import { classifyEntry } from "../capture/classify";
 import { PENDING_WHERE, indexPendingRow, type PendingRow } from "../vectorize/pending";
 import { INDEXABLE_SQL } from "../capture/lifecycle";
@@ -627,6 +628,11 @@ export async function handleAdminRoutes(
     //    members' private tag names, and "Total memories" disagreed with the
     //    /count and /list the same token got back.
     const scope = scopeWhere(auth);
+    // Served from KV for a few minutes: the queries below scan the whole entries
+    // table and a polled dashboard exhausted D1's daily free read allowance on them.
+    // Keyed by this caller's scope, see src/lib/stats-cache.ts.
+    const cachedStats = await readCachedStats(env, scope);
+    if (cachedStats) return json(cachedStats);
     const [summary, tagRows, candidateRows] = await Promise.all([
       env.DB.prepare(
         // unvectorized skips deprecated entries: their vectors were deleted
@@ -688,7 +694,7 @@ export async function handleAdminRoutes(
       if (!existing) digestCandidates.push({ tag: row.tag as string, count: row.count as number });
     }
 
-    return json({
+    const body = {
       count: (summary?.count as number) ?? 0,
       avg_importance: summary?.avg_importance != null ? Math.round((summary.avg_importance as number) * 10) / 10 : null,
       top_tags: (tagRows.results as any[]).map(r => r.value as string),
@@ -696,7 +702,9 @@ export async function handleAdminRoutes(
       unvectorized: (summary?.unvectorized as number) ?? 0,
       vectorize_grace_ms: graceMs(env),
       unclassified: (summary?.unclassified as number) ?? 0,
-    });
+    };
+    await writeCachedStats(env, scope, body);
+    return json(body);
   }
 
   // GET /stats/graph, the edge-quality audit surface. The type histogram is a
@@ -1557,6 +1565,7 @@ export async function handleAdminRoutes(
     const oldestCreatedAt = remaining?.oldest as number | null;
     const retryAfterMs = remainingCount === 0 ? 0 : Math.max(0, (oldestCreatedAt as number) + graceMs(env) - Date.now());
 
+    await invalidateCachedStats(env, scopeWhere(auth));
     return json({ processed, failed, remaining: remainingCount, retryAfterMs });
   }
 
@@ -1606,6 +1615,7 @@ export async function handleAdminRoutes(
       `SELECT COUNT(*) as count FROM entries WHERE ${UNCLASSIFIED_WHERE}`
     ).first() as Record<string, any> | null;
 
+    await invalidateCachedStats(env, scopeWhere(auth));
     return json({ processed, failed, skipped, remaining: (remaining?.count as number) ?? 0 });
   }
 
