@@ -46,7 +46,7 @@ const INDEX_DDL = new Map([...readFileSync(resolve(import.meta.dirname, "../../d
 const SCHEMA_PROBE_RESULTS = [
   ...["entries", "edges", "insight_candidates", "workspaces", "users", "memberships",
     "entry_events", "admin_events", "maintenance_cursor", "prompt_capsule_revisions", "projects",
-    "push_subscriptions", "recall_log", "entry_versions", "entries_trash", "entries_fts", "entries_fts_vocab", "entry_counts"]
+    "push_subscriptions", "recall_log", "entry_versions", "entries_trash", "entries_fts", "entries_fts_vocab", "entry_counts", "tag_counts"]
     .map(name => ({ kind: "table", name })),
   ...["idx_entries_created_at", "idx_entries_source", "idx_entries_workspace_created", "idx_entries_capsule",
     "idx_edges_source", "idx_edges_target", "idx_edges_weight", "idx_insight_candidates_queue",
@@ -61,7 +61,8 @@ const SCHEMA_PROBE_RESULTS = [
   ...["prompt_capsule_entry_insert", "prompt_capsule_entry_update",
     "prompt_capsule_entry_delete", "prompt_capsule_workspace_delete",
     "entries_fts_insert", "entries_fts_update", "entries_fts_delete",
-    "entry_counts_insert", "entry_counts_update", "entry_counts_delete"]
+    "entry_counts_insert", "entry_counts_update", "entry_counts_delete",
+    "tag_counts_insert", "tag_counts_update", "tag_counts_delete"]
     .map(name => ({ kind: "trigger", name, definition: TRIGGER_DDL.get(name) })),
   ...["id", "content", "tags", "source", "created_at", "vector_ids", "recall_count",
     "importance_score", "contradiction_wins", "contradiction_losses", "updated_at",
@@ -1353,7 +1354,7 @@ export class D1Mock {
             .map(([tag, count]) => ({ tag, count }));
           return { results };
         }
-        if (s.includes("json_each(entries.tags)") && s.includes("GROUP BY value")) {
+        if ((s.includes("json_each(entries.tags)") && s.includes("GROUP BY value")) || s.includes("FROM tag_counts")) {
           // Top tags by frequency — for /stats
           const freq = new Map<string, number>();
           db.entries.forEach((e: any) => {

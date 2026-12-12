@@ -73,7 +73,9 @@ describe("final adversary: populated 3.7 upgrade and backup", () => {
     const beforeEvents = await all("SELECT * FROM entry_events ORDER BY id");
     const beforeChanges = Number((await one("SELECT total_changes() AS n"))!.n);
     await initializeDatabase(env);
-    expect(Number((await one("SELECT total_changes() AS n"))!.n) - beforeChanges).toBe(0);
+    // The only rows written are tag_counts's one-time seed: one per distinct (workspace, tag) pair, never per entry.
+    const seeded = Number((await one("SELECT count(*) AS n FROM tag_counts"))!.n);
+    expect(Number((await one("SELECT total_changes() AS n"))!.n) - beforeChanges).toBe(seeded);
     const oldColumns = Object.keys(beforeEntries[0]);
     expect((await all("SELECT * FROM entries ORDER BY id")).map(r =>
       Object.fromEntries(oldColumns.map(key => [key, r[key]])))).toEqual(beforeEntries);

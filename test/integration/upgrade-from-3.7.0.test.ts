@@ -85,9 +85,13 @@ describe("upgrade from a 3.7.0-shaped database", () => {
 
     // total_changes() only counts INSERT/UPDATE/DELETE (row writes), never DDL: this is the
     // direct proof that upgrading a 3.7.0 brain to 4.0's schema touches no existing row and
-    // inserts none of its own, even with the ALTERs (updated_at among them) still pending
+    // inserts none of its own besides that seed, even with the ALTERs (updated_at among them) still pending
     // against a 52-entry, 20-edge corpus that includes a capsule and a deprecated row.
-    expect((await totalChanges()) - before).toBe(0);
+    // The one exception is tag_counts's seed: one row per distinct (workspace, tag) pair, here the four
+    // tags across 52 entries, so it grows with the tag vocabulary and not with the number of entries.
+    const seeded = Number(((await d1.db.prepare("SELECT count(*) AS n FROM tag_counts").first()) as { n: number }).n);
+    expect(seeded).toBe(4);
+    expect((await totalChanges()) - before).toBe(seeded);
 
     expect(await env.OAUTH_KV.get(VERSIONS_SINCE_KV_KEY)).not.toBeNull();
 

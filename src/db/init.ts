@@ -111,6 +111,45 @@ export const ENTRY_COUNTS_DELETE_TRIGGER_DDL = `CREATE TRIGGER IF NOT EXISTS ent
       ON CONFLICT(workspace_id) DO UPDATE SET n = n - 1;
     END`;
 
+// tag_counts: exact per-workspace, per-tag occurrence counts, read by GET /stats for top_tags in
+// place of a json_each scan of every entry (about 23k rows read per call). Same ownership rule as
+// entry_counts: the table, its three triggers and the GROUP BY seed are created together, in ONE
+// batch, and shared with src/db/tag-counts-repair.ts. A row reaching n = 0 is KEPT; readers sum n
+// and drop non-positive totals. json_valid guards each json_each so a malformed tags value can
+// never fail an entries write. The update trigger fires only when tags or workspace_id actually
+// change, so a recall bump or an importance edit writes nothing here.
+export const TAG_COUNTS_TABLE_DDL =
+  `CREATE TABLE tag_counts (workspace_id TEXT NOT NULL, tag TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (workspace_id, tag)) WITHOUT ROWID`;
+export const TAG_COUNTS_INSERT_TRIGGER_DDL = `CREATE TRIGGER IF NOT EXISTS tag_counts_insert
+    AFTER INSERT ON entries
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT NEW.workspace_id, value, 1 FROM json_each(CASE WHEN json_valid(NEW.tags) THEN NEW.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n + 1;
+    END`;
+export const TAG_COUNTS_UPDATE_TRIGGER_DDL = `CREATE TRIGGER IF NOT EXISTS tag_counts_update
+    AFTER UPDATE OF tags, workspace_id ON entries
+    WHEN OLD.tags IS NOT NEW.tags OR OLD.workspace_id IS NOT NEW.workspace_id
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT OLD.workspace_id, value, -1 FROM json_each(CASE WHEN json_valid(OLD.tags) THEN OLD.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n - 1;
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT NEW.workspace_id, value, 1 FROM json_each(CASE WHEN json_valid(NEW.tags) THEN NEW.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n + 1;
+    END`;
+export const TAG_COUNTS_DELETE_TRIGGER_DDL = `CREATE TRIGGER IF NOT EXISTS tag_counts_delete
+    AFTER DELETE ON entries
+    BEGIN
+      INSERT INTO tag_counts (workspace_id, tag, n)
+      SELECT OLD.workspace_id, value, -1 FROM json_each(CASE WHEN json_valid(OLD.tags) THEN OLD.tags ELSE '[]' END) WHERE true
+      ON CONFLICT(workspace_id, tag) DO UPDATE SET n = n - 1;
+    END`;
+// scope-exempt: the seed deliberately covers every workspace (a GROUP BY over the whole table). It
+// never reaches a response; it only populates the counter each scoped read later sums from.
+export const TAG_COUNTS_SEED_SQL =
+  `INSERT INTO tag_counts SELECT entries.workspace_id, j.value, count(*) FROM entries, json_each(CASE WHEN json_valid(entries.tags) THEN entries.tags ELSE '[]' END) AS j GROUP BY entries.workspace_id, j.value`;
+
 /**
  * Tables, indexes, and triggers, keyed by the name each occupies in sqlite_master.
  * Declaration order is apply order: a table has to exist before its indexes and triggers.
@@ -636,6 +675,11 @@ function isEntryCountsTableAlreadyExists(e: unknown): boolean {
   return /table entry_counts already exists/i.test(String((e as { message?: string })?.message ?? e));
 }
 
+/** The tag_counts analogue of isEntryCountsTableAlreadyExists: a racing isolate's creation batch won. */
+function isTagCountsTableAlreadyExists(e: unknown): boolean {
+  return /table tag_counts already exists/i.test(String((e as { message?: string })?.message ?? e));
+}
+
 /**
  * Applies the schema. Returns whether FTS creation was deferred — see
  * initializeDatabase, which uses that to decide whether this pass may be
@@ -754,6 +798,23 @@ async function applySchema(env: Env): Promise<boolean> {
       ]);
     } catch (e) {
       if (!isEntryCountsTableAlreadyExists(e)) throw e;
+    }
+  }
+
+  // tag_counts: same ownership rule and the same single atomic batch as entry_counts above, so a
+  // write that commits before the batch is counted by the seed and one that commits after it by
+  // the triggers. It reads entries.tags and entries.workspace_id, so it too follows the ALTER loop.
+  if (existing?.objects.get("tag_counts") !== "table") {
+    try {
+      await env.DB.batch([
+        env.DB.prepare(TAG_COUNTS_TABLE_DDL),
+        env.DB.prepare(TAG_COUNTS_INSERT_TRIGGER_DDL),
+        env.DB.prepare(TAG_COUNTS_UPDATE_TRIGGER_DDL),
+        env.DB.prepare(TAG_COUNTS_DELETE_TRIGGER_DDL),
+        env.DB.prepare(TAG_COUNTS_SEED_SQL),
+      ]);
+    } catch (e) {
+      if (!isTagCountsTableAlreadyExists(e)) throw e;
     }
   }
 

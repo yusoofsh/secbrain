@@ -651,12 +651,14 @@ export async function handleAdminRoutes(
       // kind:episodic outranked every real topic on a production brain. Numeric
       // tags are legacy issue references (see src/text/hashtags.ts). LIMIT is
       // raised because the filter now discards rows the ORDER BY ranked first.
+      // Read from tag_counts (src/db/init.ts), which the entries triggers keep exact, instead of
+      // a json_each over every entry: that scan was about 23k rows read per /stats call.
       env.DB.prepare(
-        `SELECT value, COUNT(*) as n FROM entries, json_each(entries.tags)
-         WHERE ${isTopicTagSql()}
-           AND value NOT GLOB '[0-9]*'
+        `SELECT tag AS value, SUM(n) AS n FROM tag_counts
+         WHERE ${isTopicTagSql("tag")}
+           AND tag NOT GLOB '[0-9]*'
            AND ${scope.clause}
-         GROUP BY value ORDER BY n DESC LIMIT 5`,
+         GROUP BY tag HAVING SUM(n) > 0 ORDER BY SUM(n) DESC LIMIT 5`,
       ).bind(...scope.bindings).all(),
       // Scoped like top_tags directly above, and for the same reason: this list
       // is tag NAMES, and it is rendered on the admin's dashboard. Unscoped it

@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { ftsTableMissing, isFtsFailure, repairFtsIndex } from "./fts-repair";
 import { isEntryCountsFailure, isEntryCountsLive, repairEntryCounts } from "./entry-counts-repair";
+import { isTagCountsFailure, repairTagCounts } from "./tag-counts-repair";
 import { isFtsLive } from "../recall/fts";
 
 // One choke point for every write to `entries`, instead of touching each of
@@ -275,7 +276,8 @@ function retryOnce<T>(ref: GuardRef, attempt: () => Promise<T>): Promise<T> {
   return attempt().catch(async (e) => {
     const ftsFailed = isFtsFailure(e);
     const entryCountsFailed = isEntryCountsFailure(e);
-    if (!ftsFailed && !entryCountsFailed) throw e;
+    const tagCountsFailed = isTagCountsFailure(e);
+    if (!ftsFailed && !entryCountsFailed && !tagCountsFailed) throw e;
     // Repair through ref.rawDB (the captured pre-patch prepare/batch), not
     // ref.current.DB — that binding is the one being patched, and calling it
     // here would recurse into this same guard.
@@ -302,6 +304,7 @@ function retryOnce<T>(ref: GuardRef, attempt: () => Promise<T>): Promise<T> {
       await repairFtsIndex(rawEnv, ftsError);
     }
     if (needsEntryCountsRepair) await repairEntryCounts(rawEnv);
+    if (tagCountsFailed) await repairTagCounts(rawEnv);
     return attempt();
   });
 }

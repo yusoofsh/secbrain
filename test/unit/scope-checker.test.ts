@@ -1268,7 +1268,7 @@ describe("the checker over the real source tree", () => {
   // annotations) against Design "Who can read history" (D-SH) and the trash/purge/removal flows:
   // none is a caller-reachable read with no scope. All 25 exemptions and the 1 checked marker
   // hold up; nothing here needed a code fix beyond the annotations themselves.
-  it("reports the checker's pinned totals (247 queries, 119 exceptions, 38 scope-checked, 1 outer-join)", () => {
+  it("reports the checker's pinned totals (247 queries, 120 exceptions, 38 scope-checked, 1 outer-join)", () => {
     const run = spawnSync("node", [resolve(ROOT, "scripts/check-scope.mjs")], {
       cwd: ROOT,
       encoding: "utf8",
@@ -1563,7 +1563,9 @@ describe("the checker over the real source tree", () => {
     // Deliberate: +2 queries, +2 scope-checked (242/119/36 -> 244/119/38) for distillation's combined df statement
     // (src/recall/distill.ts dfCountsStmt): its per-term FTS count fragment and the statement holding the entries pass,
     // both scoped through scope.clause with numbered placeholders.
-    ).toEqual({ queries: 247, exempt: 119, checked: 38, outerJoin: 1 });
+    // Deliberate: +1 documented exception (119 -> 120) for the one-time tag_counts seed (TAG_COUNTS_SEED_SQL), a GROUP BY over
+    // every workspace that never reaches a response. The top_tags read moved from entries to tag_counts and stays scoped.
+    ).toEqual({ queries: 247, exempt: 120, checked: 38, outerJoin: 1 });
   });
 
   it("is wired into package.json and CI, or nothing runs it", () => {
