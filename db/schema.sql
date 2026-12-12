@@ -54,6 +54,12 @@ CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
 -- the same index at runtime for brains that were migrated before it existed.
 CREATE INDEX IF NOT EXISTS idx_edges_weight ON edges(weight DESC);
 
+-- The legacy '' backfill in ensureTenantBootstrap runs on every cold isolate and would scan all
+-- of edges each time. Partial on the literal '' it filters for: empty once backfilled, and an
+-- edge insert always stamps a real workspace_id, so it costs no write per insert. Must stay in
+-- step with src/db/init.ts.
+CREATE INDEX IF NOT EXISTS idx_edges_legacy_workspace ON edges(workspace_id) WHERE workspace_id = '';
+
 -- Candidate pairs for the weekly insight pass. Must stay in step with
 -- src/db/init.ts, which creates the same objects at runtime for brains that
 -- were migrated before this existed.

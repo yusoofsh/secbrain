@@ -416,6 +416,13 @@ const POST_COLUMN_OBJECTS: Record<string, string> = {
   // ALTER on older brains. Neither writes a row on upgrade — both tags are new.
   idx_entries_ledger: `CREATE INDEX IF NOT EXISTS idx_entries_ledger ON entries(workspace_id, created_at) WHERE instr(lower(tags), '"ledger:decision"') > 0`,
   idx_entries_standing: `CREATE INDEX IF NOT EXISTS idx_entries_standing ON entries(workspace_id, created_at) WHERE instr(lower(tags), '"standing:active"') > 0`,
+  // The legacy '' backfill in ensureTenantBootstrap (src/lib/tenancy.ts) runs on every cold isolate.
+  // Without this it scans all of edges each time (about 385k rows read per 170 runs in 12 hours in
+  // production). Partial on the literal '' it filters for, so it is empty once the backfill has run
+  // and a normal edge insert, which always stamps a real workspace_id, writes nothing to it. That is
+  // why it is not the full edges(workspace_id) index the /stats/graph comment in src/routes/admin.ts
+  // rejects for its per-insert write cost. Post-column because edges.workspace_id arrives by ALTER.
+  idx_edges_legacy_workspace: `CREATE INDEX IF NOT EXISTS idx_edges_legacy_workspace ON edges(workspace_id) WHERE workspace_id = ''`,
   prompt_capsule_entry_insert: `CREATE TRIGGER IF NOT EXISTS prompt_capsule_entry_insert
     AFTER INSERT ON entries
     WHEN instr(lower(NEW.tags), '"capsule:') > 0 OR instr(lower(NEW.tags), '"capsule-slot:') > 0
