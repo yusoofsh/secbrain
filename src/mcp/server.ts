@@ -246,6 +246,17 @@ function formatTeamsList(
 }
 
 const projectParam = z.string().optional();
+const listRecentInput = {
+  n: z.number().int().min(1).max(50).default(10),
+  tag: z.string().optional(),
+  after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp"),
+  before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp"),
+  workspace: z.enum(["personal", "company"]).optional().describe("Restrict the listing to one layer: personal or the shared company layer. Omit to list both"),
+  team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
+  actor: z.string().optional().describe('Only entries written by one person: their display name as it appears in the header, their user id, or "me" for your own'),
+  project: projectParam.describe("Only entries in one project: its slug from list_projects. An unknown slug is an error, not an empty list"),
+  in_trash: z.boolean().optional().describe("List memories in the trash instead of live ones. Works with n and workspace only."),
+};
 
 /** The reply for a project slug that cannot be resolved: what is wrong, and which slugs exist. */
 function projectErrorText(r: { error: string; known_projects?: string[] }): string {
@@ -1342,17 +1353,7 @@ export function buildMcpServer(
       title: "List Recent",
       description: LIST_RECENT_DESCRIPTION,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: {
-        n: z.number().int().min(1).max(50).default(10),
-        tag: z.string().optional(),
-        after: z.number().int().optional().describe("Only return entries after this Unix ms timestamp"),
-        before: z.number().int().optional().describe("Only return entries before this Unix ms timestamp"),
-        workspace: z.enum(["personal", "company"]).optional().describe("Restrict the listing to one layer: personal or the shared company layer. Omit to list both"),
-        team: z.string().optional().describe("When workspace is company, restrict to one team — id from list_teams"),
-        actor: z.string().optional().describe('Only entries written by one person: their display name as it appears in the header, their user id, or "me" for your own'),
-        project: projectParam.describe("Only entries in one project: its slug from list_projects. An unknown slug is an error, not an empty list"),
-        in_trash: z.boolean().optional().describe("List memories in the trash instead of live ones. Works with n and workspace only."),
-      },
+      inputSchema: listRecentInput,
     },
     async ({ n, tag, after, before, workspace, team, actor, project, in_trash }) => {
       if (in_trash) {
