@@ -6,13 +6,6 @@
 
 Now with **Team Edition** — private personal layers plus a shared team layer, in one Worker.
 
-> [!IMPORTANT]
-> **Update to 4.0.4 before December 5, 2026.** On older versions, AI tool connections stop working 90 days after you set them up. Updating keeps the connections you already have.
->
-> - **Desktop app:** update the app, then accept its offer to update your Second Brain.
-> - **Command line:** `git pull && npm run deploy`
-> - **Deploy to Cloudflare:** pull the latest changes into the GitHub repo Cloudflare made for you. Cloudflare redeploys it.
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Built with Cloudflare Workers](https://img.shields.io/badge/Built%20with-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-8B5CF6)](https://modelcontextprotocol.io/)
@@ -44,6 +37,10 @@ The desktop app is the easiest way to start. It builds your Second Brain and con
 - **Stays in your account.** Memories, vectors, credentials, and application resources live in your own Cloudflare account.
 
 ### See it in action
+
+**New in 4.2: Memory Explorer.** Ask "show me my memories" in Claude or ChatGPT and a panel opens right in the chat. Search your memories, switch between yours and your team's, filter by project, and attach one to your next message. It's read-only, so it can't change or delete anything.
+
+https://github.com/user-attachments/assets/16ffb302-79e4-4075-8dbc-beabd3cc8031
 
 [![Second Brain demo](https://img.youtube.com/vi/h0JqRM0UxHE/hqdefault.jpg)](https://youtu.be/h0JqRM0UxHE)
 
@@ -91,6 +88,7 @@ Search now finds the hard things: exact names, ticket numbers, versions, and phr
 | `digest` | Read the latest existing automatic summary for a project or tag |
 | `history` | Read a memory's recorded changes, with the text before each one |
 | `list_recent` | Browse recently saved memories |
+| `explore_memory` | Open the Memory Explorer, a read-only panel to browse and search memories, in apps that support MCP Apps (Claude on the web and desktop, ChatGPT). Called only when you ask to see or browse your memories |
 | `list_teams` | List shared teams you belong to (names and ids). In v3.0.0 this is one team; used by MCP clients for future multi-team support |
 | `list_projects` | List projects in scope, with display names, descriptions, and memory counts |
 | `get_prompt_capsule` | Read a deterministic core or project context projection for a gateway-controlled prompt prefix |
@@ -313,24 +311,15 @@ A successful response looks like `{"ok":true,"id":"..."}`.
 - **Claude Code:** session hooks that recall project context on start and save the conversation on exit — [`integrations/claude-code-hooks/`](integrations/claude-code-hooks/)
 - **Codex CLI:** session-start recall plus session-end capture ([`integrations/codex-cli-hooks/`](integrations/codex-cli-hooks/))
 - **Cursor:** session-start recall plus session-end capture; pair it with the MCP `recall` tool for reliable recall ([`integrations/cursor-hooks/`](integrations/cursor-hooks/))
+- **Devin CLI / Devin Desktop:** session-start recall plus session-end capture for local sessions (cloud sessions can use the MCP `recall` tool) ([`integrations/devin-hooks/`](integrations/devin-hooks/))
 - **OpenCode:** a native V2 plugin that recalls project context before the first model call and saves the conversation when a session goes quiet or ends ([`integrations/opencode-plugin/`](integrations/opencode-plugin/))
 - **VS Code Copilot (Local harness):** session-start recall ([`integrations/vscode-copilot-hooks/`](integrations/vscode-copilot-hooks/))
 - **Gemini CLI:** session-start recall ([`integrations/gemini-cli-hooks/`](integrations/gemini-cli-hooks/))
 - **Dashboard:** Capture, recall, browse, graph, share, back up, and restore from the built-in web interface
 
-Not yet supported, revisit later: **Windsurf** (no documented session-start context injection event, only a post-response hook); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
+Not yet supported, revisit later: **Windsurf** (the Cascade editor — no documented session-start context injection event, only a post-response hook; this assessment predates and does not apply to the current Devin CLI/Desktop, which is supported above); **Oh My Pi** (a plugin/event-callback API, not stdin/stdout scripts, so it needs its own integration model rather than an adapter like the ones above).
 
 See [Capture from Anywhere](https://github.com/rahilp/second-brain-cloudflare/wiki/Capture-from-Anywhere) for setup and usage instructions.
-
-## What's new in v3
-
-v3.4 adds Projects: named, workspace-bound containers for what a memory is about. Group memories by codebase, client, or goal; adopt years of existing tags retroactively through aliases with no migration; manage everything from a new dashboard tab; and let agents discover and use projects through `list_projects` and the `project` parameter. Nightly digests, prompt capsules, exports, and Claude Code hooks are all project-aware.
-
-Team Edition adds Personal and Shared memory layers, per-person authentication, sharing and attribution, author locks, team administration, capture policies, team-aware recall and graphs, and a private-by-default upgrade from v2.
-
-It also hardens tenant isolation across REST, MCP, integrations, imports, insights, graph traversal, and vector search, backed by expanded unit, integration, and UI coverage.
-
-See [GitHub Releases](releases) for release notes and previous versions.
 
 ## Documentation
 
