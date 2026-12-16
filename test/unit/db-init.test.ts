@@ -101,6 +101,8 @@ const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", 
   "entries_fts",
   "entry_counts",
   "tag_counts",
+  // Passkey credentials and dashboard sessions.
+  "passkeys", "idx_passkeys_user", "passkey_sessions", "idx_passkey_sessions_user", "idx_passkey_sessions_expires",
   ...PROMPT_CAPSULE_TRIGGERS,
   ...FTS_TRIGGERS,
   ...ENTRY_COUNTS_TRIGGERS,
@@ -316,7 +318,8 @@ describe("initializeDatabase updated_at migration", () => {
       // MOVED 82 -> 83 by entries_fts_vocab, the fts5vocab table that prices distillation's df counts.
       // MOVED 83 -> 84 by idx_edges_legacy_workspace, the partial index behind the legacy edges backfill.
       // MOVED 84 -> 89 by tag_counts, its three triggers, and the GROUP BY seed (five prepared statements).
-      expect(migrated).toBe(89); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
+      // MOVED 89 -> 94 by passkeys, passkey_sessions and their three indexes.
+      expect(migrated).toBe(94); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
       expect(execd.length + prepared.length).toBe(migrated + 3); // three probes total
       expect(prepared).toHaveLength(21); // three probes plus eighteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed, tag_counts + its three triggers + its seed)
       expect(touchesEntries(execd)).toEqual([]);
@@ -692,7 +695,8 @@ describe("initializeDatabase against real SQLite", () => {
     // MOVED 76 -> 77 by entries_fts_vocab.
     // MOVED 77 -> 78 by idx_edges_legacy_workspace.
     // MOVED 78 -> 79 by tag_counts's creation batch (one batch call on real SQLite).
-    expect(cold).toBe(79); // one probe, then the 78 statements a new brain needs
+    // MOVED 79 -> 84 by passkeys, passkey_sessions and their three indexes.
+    expect(cold).toBe(84); // one probe, then the 83 statements a new brain needs
     expect(d1.issued).toHaveLength(1);
     expect(d1.issued[0]).toMatch(PROBE);
   });

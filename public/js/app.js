@@ -7,6 +7,7 @@ function init() {
   applyI18nDom()
   applyTheme()
   applyLocale()
+  if (typeof initPasskeyUi === 'function') initPasskeyUi()
   // Before anything renders, so the Memories screen is already showing the
   // projection this user last chose rather than snapping to it after paint.
   initMemoryView()
@@ -34,6 +35,12 @@ document.getElementById('append-sheet').addEventListener('click', (e) => {
 document.getElementById('menu-sheet').addEventListener('click', (e) => {
   if (e.target === document.getElementById('menu-sheet')) closeMenu()
 })
+const passkeysSheetEl = document.getElementById('passkeys-sheet')
+if (passkeysSheetEl) {
+  passkeysSheetEl.addEventListener('click', (e) => {
+    if (e.target === passkeysSheetEl) closePasskeysSheet()
+  })
+}
 document.getElementById('integrations-sheet').addEventListener('click', (e) => {
   if (e.target === document.getElementById('integrations-sheet')) closeIntegrations()
 })

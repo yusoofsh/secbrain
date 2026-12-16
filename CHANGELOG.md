@@ -4,6 +4,10 @@ All notable changes to Second Brain are documented here. Version numbers match `
 
 ## [Unreleased]
 
+**New**
+
+- Passkey (WebAuthn) sign-in for the dashboard and the OAuth sign-in page. Add or remove passkeys under **Settings → Passkeys**; passkey sessions are stored as hashed bearer tokens in D1 and expire after 30 days.
+
 **Other**
 
 - An `installer-vX.Y.Z` release also publishes that version to the MCP Registry (`io.github.rahilp/second-brain`). The registry publish does not block the desktop installer.

@@ -38,6 +38,7 @@
           <input type="password" id="auth-token" placeholder="Bearer token (your setup password)" data-i18n="auth.tokenPlaceholder" data-i18n-attr="placeholder" autocomplete="current-password" />
           <button id="auth-connect" type="submit" data-i18n="auth.connect">Connect</button>
         </form>
+        <button type="button" class="auth-passkey-btn" id="auth-passkey" onclick="passkeySignIn()" data-i18n="auth.passkeySignIn">Sign in with a passkey</button>
         <div id="auth-error"></div>
         <button type="button" class="auth-link" id="auth-invite-toggle" aria-expanded="false" aria-controls="auth-invite-help" onclick="toggleInviteHelp()" data-i18n="auth.haveInvite">I received a team invite</button>
         <div class="auth-invite-help" id="auth-invite-help" style="display: none">
@@ -814,6 +815,11 @@
           </div>
         </div>
 
+        <div class="menu-group" id="passkeys-group">
+          <div class="menu-group-label" data-i18n="passkey.group">Passkeys</div>
+          <button class="menu-item" id="menu-passkeys-btn" onclick="openPasskeysSheet()"><i class="ti ti-fingerprint"></i> <span data-i18n="passkey.manage">Manage passkeys</span></button>
+        </div>
+
         <div class="menu-group">
           <div class="menu-group-label" data-i18n="menu.groupThisApp">This app</div>
           <div class="theme-row">
@@ -882,6 +888,22 @@
         <!-- No visible stub: this shows only once GET /config's `defaults`
              carries RECALL_LOG (T-0089.5.5). Its content is that release's. -->
         <div id="setting-recall-log-row" style="display: none"></div>
+      </div>
+    </div>
+
+    <div id="passkeys-sheet">
+      <div class="menu-inner">
+        <div class="view-header">
+          <h2 style="margin-bottom: 0" data-i18n="passkey.title">Passkeys</h2>
+          <button class="btn-close-icon" onclick="closePasskeysSheet()" aria-label="Close" data-i18n="memories.close" data-i18n-attr="aria-label"><i class="ti ti-x"></i></button>
+        </div>
+        <p class="digest-note" data-i18n="passkey.intro">Sign in to this dashboard with your device's fingerprint, face, or security key.</p>
+        <div style="display: flex; gap: 8px; padding: 0 4px 8px;">
+          <input class="filter-field" id="passkey-name" autocomplete="off" data-i18n="passkey.namePlaceholder" data-i18n-attr="placeholder" placeholder="Name (e.g. MacBook Touch ID)" />
+          <button class="digest-btn" type="button" id="passkey-add-btn" onclick="addPasskey()" data-i18n="passkey.add">Add a passkey</button>
+        </div>
+        <p class="digest-note" id="passkey-status"></p>
+        <div id="passkeys-list"><p class="digest-note" data-i18n="integrations.loading">Loading…</p></div>
       </div>
     </div>
 
@@ -1076,6 +1098,7 @@
     <script src="js/home.js"></script>
     <script src="js/nav.js"></script>
     <script src="js/refresh.js"></script>
+    <script src="js/passkey.js"></script>
     <script src="js/auth.js"></script>
     <script src="js/download-app.js"></script>
     <script src="js/app.js"></script>

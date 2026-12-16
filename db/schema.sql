@@ -377,6 +377,36 @@ CREATE INDEX IF NOT EXISTS idx_entries_trash_deleted ON entries_trash(deleted_at
 -- rows, 5% visible. This lets it seek directly to the reader's own readable workspaces instead.
 CREATE INDEX IF NOT EXISTS idx_entries_trash_workspace_deleted ON entries_trash(workspace_id, deleted_at DESC);
 
+-- Passkey (WebAuthn) credentials and dashboard sessions. Additive: old code ignores
+-- both tables and rollback is a no-op. public_key is the base64url COSE key bytes;
+-- transports is a JSON array of authenticator transport hints. Must stay in step
+-- with src/db/init.ts.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  alg INTEGER NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  name TEXT NOT NULL DEFAULT '',
+  rp_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
+
+CREATE TABLE IF NOT EXISTS passkey_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkey_sessions_user ON passkey_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_passkey_sessions_expires ON passkey_sessions(expires_at);
+
 -- Lexical recall index (FTS5, trigram). Plain table, not external-content: entries
 -- has a TEXT PK, so triggers mirror entries.rowid into entries_fts.rowid and sync
 -- by rowid — an O(1) delete instead of a content-table scan. Must stay in step
