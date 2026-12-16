@@ -203,6 +203,7 @@ async function showApp() {
 
 function logout() {
   closeMenu()
+  if (typeof passkeyLogout === 'function') passkeyLogout()
   localStorage.removeItem('sb_url')
   localStorage.removeItem('sb_token')
   WORKER_URL = ''

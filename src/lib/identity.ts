@@ -66,6 +66,17 @@ const IDENTITY_SQL =
   ` WHERE u.token_hash = ? AND u.suspended = 0 AND (u.removed_at IS NULL OR u.removed_at = 0)` +
   ` GROUP BY u.id`;
 
+// Passkey sign-in issues a random session token stored in passkey_sessions
+// instead of a user's long-lived token_hash. Same identity shape, joined on the
+// session hash and bounded by its expiry.
+const PASSKEY_IDENTITY_SQL =
+  `SELECT u.id AS userId, u.role AS role, u.default_share AS defaultShare,` +
+  ` p.id AS personalWorkspaceId, ${COMPANY_WORKSPACES_SELECT}` +
+  IDENTITY_FROM +
+  ` JOIN passkey_sessions ps ON ps.user_id = u.id` +
+  ` WHERE ps.token_hash = ? AND ps.expires_at > ? AND u.suspended = 0 AND (u.removed_at IS NULL OR u.removed_at = 0)` +
+  ` GROUP BY u.id`;
+
 /** Maximum age before the informational last-used timestamp is refreshed. */
 export const LAST_USED_THROTTLE_MS = 3_600_000;
 
@@ -136,20 +147,22 @@ export async function resolveIdentityFromToken(token: string, env: Env): Promise
   await ensureIdentityReady(env);
   const tokenHash = await hashToken(token);
   const now = Date.now();
+  let row: IdentityRow | undefined;
   try {
     // Read and stamp together to stay within the D1 subrequest budget.
     const [read] = await env.DB.batch<IdentityRow>([
       env.DB.prepare(IDENTITY_SQL).bind(tokenHash),
       env.DB.prepare(LAST_USED_UPDATE_SQL).bind(now, tokenHash, now, LAST_USED_THROTTLE_MS),
     ]);
-    const row = read?.results?.[0];
-    return row ? rowToIdentity(row) : null;
+    row = read?.results?.[0];
   } catch (e) {
     // A last-used write must not make authentication fail; retry the read alone.
     console.error("identity batch failed, retrying the read alone (non-fatal):", e);
-    const row = await env.DB.prepare(IDENTITY_SQL).bind(tokenHash).first<IdentityRow>();
-    return row ? rowToIdentity(row) : null;
+    row = (await env.DB.prepare(IDENTITY_SQL).bind(tokenHash).first<IdentityRow>()) ?? undefined;
   }
+  if (row) return rowToIdentity(row);
+  const sessionRow = await env.DB.prepare(PASSKEY_IDENTITY_SQL).bind(tokenHash, now).first<IdentityRow>();
+  return sessionRow ? rowToIdentity(sessionRow) : null;
 }
 
 /**
@@ -215,6 +228,9 @@ const AUTH_FAILURE_MESSAGE: Record<AuthFailureCode, string> = {
 };
 
 const CLASSIFY_FAILURE_SQL = `SELECT suspended, removed_at FROM users WHERE token_hash = ?`;
+const CLASSIFY_PASSKEY_FAILURE_SQL =
+  `SELECT u.suspended, u.removed_at FROM passkey_sessions ps JOIN users u ON u.id = ps.user_id` +
+  ` WHERE ps.token_hash = ? AND ps.expires_at > ?`;
 const CLASSIFY_FAILURE_BY_ID_SQL = `SELECT suspended, removed_at FROM users WHERE id = ?`;
 
 /** Removal beats suspension; a row with neither flag failed for some other reason. */
@@ -247,10 +263,15 @@ function codeForRow(row: { suspended: number | null; removed_at: number | null }
  */
 async function classifyAuthFailure(token: string, env: Env): Promise<AuthFailureCode> {
   if (!token) return "invalid_token";
+  const tokenHash = await hashToken(token);
   const row = await env.DB.prepare(CLASSIFY_FAILURE_SQL)
-    .bind(await hashToken(token))
+    .bind(tokenHash)
     .first<{ suspended: number | null; removed_at: number | null }>();
-  return codeForRow(row);
+  if (row) return codeForRow(row);
+  const sessionRow = await env.DB.prepare(CLASSIFY_PASSKEY_FAILURE_SQL)
+    .bind(tokenHash, Date.now())
+    .first<{ suspended: number | null; removed_at: number | null }>();
+  return codeForRow(sessionRow);
 }
 
 /**

@@ -331,6 +331,27 @@
         text-decoration: underline;
         cursor: pointer;
       }
+      .auth-passkey-btn {
+        width: 100%;
+        margin-top: 12px;
+        padding: 12px 16px;
+        background: var(--surface-2);
+        color: var(--text-primary);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-family: var(--font-sans);
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.15s var(--ease);
+      }
+      .auth-passkey-btn:hover {
+        background: var(--surface-3);
+      }
+      .auth-passkey-btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
       .auth-invite-help {
         margin-top: 6px;
         font-size: 13px;
@@ -1805,6 +1826,7 @@
       #append-sheet,
       #edit-sheet,
       #menu-sheet,
+      #passkeys-sheet,
       #integrations-sheet,
       #patterns-sheet,
       #stale-sheet,
@@ -1846,6 +1868,7 @@
       #append-sheet.open,
       #edit-sheet.open,
       #menu-sheet.open,
+      #passkeys-sheet.open,
       #integrations-sheet.open,
       #patterns-sheet.open,
       #stale-sheet.open,
@@ -3412,6 +3435,7 @@
       }
 
       #menu-sheet .menu-inner,
+      #passkeys-sheet .menu-inner,
       #integrations-sheet .menu-inner {
         padding-bottom: max(env(safe-area-inset-bottom), 16px);
       }
@@ -4326,6 +4350,7 @@
         #append-sheet,
         #edit-sheet,
         #menu-sheet,
+        #passkeys-sheet,
         #integrations-sheet,
         #patterns-sheet,
         #stale-sheet,

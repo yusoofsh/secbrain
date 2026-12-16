@@ -258,6 +258,8 @@ https://YOUR-WORKER-URL/mcp
 
 Use OAuth where the client supports it, or an `Authorization: Bearer <token>` header for static clients. Query-string token authentication was removed in v3 because URLs can leak through browser history and logs.
 
+The dashboard and the OAuth sign-in page also support passkeys (WebAuthn). Add one from **Settings → Passkeys** in the dashboard, then sign in with your device's fingerprint, face, or security key instead of typing the token. Passkey sessions are bearer tokens stored in D1 and can be revoked by signing out.
+
 Add `?client=<name>` to the MCP URL so the dashboard can name the tool that made each change.
 
 Having connection issues? See [Connect to AI Clients → Troubleshooting](https://github.com/rahilp/second-brain-cloudflare/wiki/Connect-to-AI-Clients#troubleshooting) (Opera warnings, Cursor OAuth, Claude Code tool visibility).

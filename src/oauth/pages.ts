@@ -32,6 +32,9 @@ const OAUTH_PAGE_STYLES = `
     input::placeholder { color: var(--muted); }
     button { width: 100%; height: 44px; display: flex; align-items: center; justify-content: center; background: var(--action); color: var(--on-action); border: none; border-radius: 7px; font-family: var(--font-sans); font-size: 15px; font-weight: 600; cursor: pointer; transition: background-color 0.15s var(--ease); }
     button:hover { background: var(--action-hover); }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .passkey-btn { margin-top: 4px; background: var(--card); color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
+    .passkey-btn:hover { background: var(--line); }
     :is(input, button):focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
     .auth-error { font-size: 13px; color: var(--danger); text-align: center; margin-top: 10px; min-height: 18px; }
     .auth-hint { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.55; max-width: 340px; }
@@ -82,7 +85,83 @@ export function loginHtml(error?: string): string {
       <input type="password" name="password" placeholder="Bearer token (your setup password)" autofocus autocomplete="current-password" />
       <button type="submit">Connect</button>
     </form>
-    <div class="auth-error">${error ? escapeHtml(error) : ""}</div>
+    <button type="button" class="passkey-btn" id="passkey-btn">Sign in with a passkey</button>
+    <div class="auth-error" id="passkey-error">${error ? escapeHtml(error) : ""}</div>
+    <script>
+      (function () {
+        var btn = document.getElementById('passkey-btn');
+        var err = document.getElementById('passkey-error');
+        if (!window.PublicKeyCredential || !navigator.credentials || !navigator.credentials.get) {
+          btn.style.display = 'none';
+          return;
+        }
+        function b64urlToBuffer(value) {
+          var pad = value.length % 4 === 0 ? '' : '='.repeat(4 - (value.length % 4));
+          var bin = atob(value.replace(/-/g, '+').replace(/_/g, '/') + pad);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return bytes.buffer;
+        }
+        function bufferToB64url(buffer) {
+          var bytes = new Uint8Array(buffer);
+          var bin = '';
+          for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+        }
+        btn.addEventListener('click', async function () {
+          btn.disabled = true;
+          err.textContent = '';
+          try {
+            var optRes = await fetch('/auth/passkey/login/options', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            var options = await optRes.json();
+            if (!optRes.ok || !options.challenge) throw new Error(options.error || 'Could not start passkey sign-in');
+            var credential = await navigator.credentials.get({
+              publicKey: {
+                challenge: b64urlToBuffer(options.challenge),
+                rpId: options.rpId,
+                timeout: options.timeout || 60000,
+                userVerification: options.userVerification || 'preferred',
+                allowCredentials: (options.allowCredentials || []).map(function (c) {
+                  return { type: c.type, id: b64urlToBuffer(c.id), transports: c.transports };
+                }),
+              },
+            });
+            var body = {
+              credential: {
+                id: credential.id,
+                rawId: bufferToB64url(credential.rawId),
+                type: credential.type,
+                response: {
+                  clientDataJSON: bufferToB64url(credential.response.clientDataJSON),
+                  authenticatorData: bufferToB64url(credential.response.authenticatorData),
+                  signature: bufferToB64url(credential.response.signature),
+                  userHandle: credential.response.userHandle ? bufferToB64url(credential.response.userHandle) : null,
+                },
+              },
+            };
+            var verRes = await fetch('/auth/passkey/login/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            });
+            var verified = await verRes.json();
+            if (!verRes.ok || !verified.ok || !verified.token) throw new Error(verified.error || 'Passkey sign-in failed');
+            var input = document.querySelector('input[name="password"]');
+            input.value = verified.token;
+            input.form.submit();
+          } catch (e) {
+            err.textContent = e && (e.name === 'NotAllowedError' || e.name === 'AbortError')
+              ? 'Passkey prompt was cancelled.'
+              : (e && e.message ? e.message : 'Passkey sign-in failed');
+            btn.disabled = false;
+          }
+        });
+      })();
+    </script>
   `);
 }
 

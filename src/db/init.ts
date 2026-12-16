@@ -287,6 +287,14 @@ const SCHEMA_OBJECTS: Record<string, string> = {
   // without this, SQLite's only path is the deleted_at index above, so it walks the whole trash
   // table filtering every row for a workspace match — see db/schema.sql for the measured cost.
   idx_entries_trash_workspace_deleted: `CREATE INDEX IF NOT EXISTS idx_entries_trash_workspace_deleted ON entries_trash(workspace_id, deleted_at DESC)`,
+  // Passkey (WebAuthn) credentials and dashboard sessions. Additive: old code
+  // ignores both tables and rollback is a no-op. public_key is the base64url
+  // COSE key bytes; transports is a JSON array of authenticator transport hints.
+  passkeys: `CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, alg INTEGER NOT NULL, counter INTEGER NOT NULL DEFAULT 0, transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL DEFAULT '', rp_id TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER)`,
+  idx_passkeys_user: `CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id)`,
+  passkey_sessions: `CREATE TABLE IF NOT EXISTS passkey_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER)`,
+  idx_passkey_sessions_user: `CREATE INDEX IF NOT EXISTS idx_passkey_sessions_user ON passkey_sessions(user_id)`,
+  idx_passkey_sessions_expires: `CREATE INDEX IF NOT EXISTS idx_passkey_sessions_expires ON passkey_sessions(expires_at)`,
   // Per-trigram document counts over entries_fts, read by distillation to price its df counts (src/recall/distill.ts).
   // Stores nothing and resolves entries_fts by name at query time, so it may exist before, and survive a rebuild of, the index.
   entries_fts_vocab: ENTRIES_FTS_VOCAB_DDL,
