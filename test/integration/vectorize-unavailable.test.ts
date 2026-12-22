@@ -7,7 +7,7 @@ import { D1Mock } from "../helpers/d1-mock";
 import { buildMcpServer } from "../../src/mcp/server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { VECTORIZE_GET_BY_IDS_BATCH } from "../../src/constants";
+import { VECTORIZE_GET_BY_IDS_BATCH, VECTORIZE_GET_BY_IDS_CONCURRENCY } from "../../src/constants";
 import { recallEntries } from "../../src/recall/search";
 import type { RecallDiagnostics } from "../../src/recall/types";
 
@@ -224,6 +224,31 @@ describe("recall wording for Vectorize failures (#352)", () => {
 
     const text = await callMcpRecall(env, "nothing stored here");
     expect(text).not.toContain("unavailable or incomplete");
+  });
+
+  it("a tag recall loads its getByIds batches side by side, never more than the cap", async () => {
+    const batches = VECTORIZE_GET_BY_IDS_CONCURRENCY + 2;
+    const ids = Array.from({ length: batches * VECTORIZE_GET_BY_IDS_BATCH }, (_, i) => `v${i}`);
+    db.entries.push(...ids.map(id => ({
+      id, content: `note ${id}`, tags: JSON.stringify(["shared"]), source: "api",
+      created_at: Date.now(), vector_ids: JSON.stringify([id]), recall_count: 0, importance_score: 0,
+    })));
+    let inFlight = 0;
+    let peak = 0;
+    const getByIds = vi.fn(async (batch: string[]) => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      inFlight--;
+      return batch.map(id => ({ id, values: new Array(384).fill(0.1), metadata: { parentId: id, isUpdate: false } }));
+    });
+    const env = makeTestEnv(db, { VECTORIZE: makeVectorizeMock({ getByIds } as any) });
+    const diagnostics: RecallDiagnostics = {} as RecallDiagnostics;
+
+    await recallEntries({ query: "zebra migration patterns", topK: 5, tag: "shared" }, env, makeCtx().ctx, undefined, { diagnostics });
+
+    expect(getByIds).toHaveBeenCalledTimes(batches);
+    expect(peak).toBe(VECTORIZE_GET_BY_IDS_CONCURRENCY);
+    expect(diagnostics.denseIds).toEqual(ids);
   });
 
   it("a later getByIds batch failing after an earlier success keeps the successful batch's matches", async () => {
