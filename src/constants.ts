@@ -168,6 +168,9 @@ export const RECALL_MAX_TOP_K = 20;
 // getByIds batch size for tag-scoped recall — Vectorize rejects more than 20 IDs
 // per call (VECTOR_GET_ERROR, code 40007)
 export const VECTORIZE_GET_BY_IDS_BATCH = 20;
+// How many of those batches a tag-scoped recall runs at once. One batch takes about 0.9 s in production, so a tag on
+// 571 entries took 27 s one batch at a time.
+export const VECTORIZE_GET_BY_IDS_CONCURRENCY = 6;
 // D1 allows at most 100 bound parameters per query
 export const D1_MAX_BOUND_PARAMS = 100;
 

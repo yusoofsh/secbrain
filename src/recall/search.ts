@@ -4,6 +4,7 @@ import {
   KEYWORD_MAX_TOKENS,
   QUERY_SATURATION_FRACTION,
   VECTORIZE_GET_BY_IDS_BATCH,
+  VECTORIZE_GET_BY_IDS_CONCURRENCY,
   RECALL_BLOCK,
   RECALL_DEEP_POOL_SIZE,
   RECALL_POOL_SIZE,
@@ -648,8 +649,16 @@ export async function recallEntries(
       semanticUnavailable = true;
     } else {
       try {
-        for (let i = 0; i < vectorIds.length; i += VECTORIZE_GET_BY_IDS_BATCH) {
-          vectors.push(...await env.VECTORIZE.getByIds(vectorIds.slice(i, i + VECTORIZE_GET_BY_IDS_BATCH)));
+        const batches: string[][] = [];
+        for (let i = 0; i < vectorIds.length; i += VECTORIZE_GET_BY_IDS_BATCH) batches.push(vectorIds.slice(i, i + VECTORIZE_GET_BY_IDS_BATCH));
+        for (let i = 0; i < batches.length; i += VECTORIZE_GET_BY_IDS_CONCURRENCY) {
+          const settled = await Promise.allSettled(
+            batches.slice(i, i + VECTORIZE_GET_BY_IDS_CONCURRENCY).map(ids => env.VECTORIZE.getByIds(ids)),
+          );
+          // Keep what loaded before reporting a failure: a partial dense list still beats keyword-only.
+          for (const s of settled) if (s.status === "fulfilled") vectors.push(...s.value);
+          const failed = settled.find(s => s.status === "rejected");
+          if (failed) throw failed.reason;
         }
       } catch (e) {
         console.error("Vectorize getByIds failed (degrading to keyword-only):", e);
