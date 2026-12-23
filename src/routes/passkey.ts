@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { json } from "../lib/http";
+import { reserveUnauthKvWrites } from "../lib/unauth-kv-budget";
 import { extractToken, hashToken, requireIdentity, resolveIdentityByUserId } from "../lib/identity";
 import {
   b64urlDecode,
@@ -173,6 +174,14 @@ export async function handlePasskeyRoutes(
 
   // POST /auth/passkey/login/options — start a discoverable-credential sign-in.
   if (url.pathname === "/auth/passkey/login/options" && request.method === "POST") {
+    // Unauthenticated and otherwise unlimited: claim this challenge's KV write
+    // against the shared daily cap before it lands (see src/lib/unauth-kv-budget.ts).
+    const reservation = await reserveUnauthKvWrites(env);
+    if (!reservation.ok) {
+      const refused = json({ ok: false, error: "Too many passkey sign-in attempts today; try again later." }, 429);
+      refused.headers.set("Retry-After", String(reservation.retryAfterSeconds));
+      return refused;
+    }
     const { origin, rpId } = requestOriginAndRpId(request);
     const challenge = generateChallenge();
     await env.OAUTH_KV.put(

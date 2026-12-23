@@ -39,6 +39,7 @@ import { timingSafeEqual } from "node:crypto";
 import { tickSecbrainEvents } from "./events/secbrain";
 import { classifyD1DailyLimitError, dailyLimitMcpResponse, dailyLimitRestResponse } from "./lib/daily-limit";
 import { json } from "./lib/http";
+import { reserveUnauthKvWrites } from "./lib/unauth-kv-budget";
 import { ScopeWriteError, ScopeReadError } from "./lib/scope";
 
 export type { Env } from "./env";
@@ -120,6 +121,15 @@ export default {
 
     try {
       if (url.pathname === "/oauth/register" && req.method === "POST") {
+        // Unauthenticated and otherwise unlimited: claim this registration's KV
+        // write against the shared daily cap before the provider writes a client
+        // record (see src/lib/unauth-kv-budget.ts).
+        const reservation = await reserveUnauthKvWrites(env);
+        if (!reservation.ok) {
+          const refused = json({ ok: false, error: "Too many client registrations today; try again later." }, 429);
+          refused.headers.set("Retry-After", String(reservation.retryAfterSeconds));
+          return refused;
+        }
         const augmented = await augmentOAuthRegistrationRequest(req);
         return await oauthProvider.fetch(augmented, env as any, ctx);
       }
