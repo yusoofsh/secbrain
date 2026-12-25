@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { json } from "../lib/http";
-import { reserveUnauthKvWrites } from "../lib/unauth-kv-budget";
 import { extractToken, hashToken, requireIdentity, resolveIdentityByUserId } from "../lib/identity";
+import { CHALLENGE_TTL_SECONDS, consumeLoginNonce, mintLoginChallenge, verifyLoginChallenge } from "../lib/passkey-challenge";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -12,7 +12,6 @@ import {
 } from "../lib/webauthn";
 
 const RP_NAME = "Second Brain";
-const CHALLENGE_TTL_SECONDS = 300;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function requestOriginAndRpId(request: Request): { origin: string; rpId: string } {
@@ -22,10 +21,6 @@ function requestOriginAndRpId(request: Request): { origin: string; rpId: string 
 
 function registrationChallengeKey(userId: string): string {
   return `passkey:challenge:reg:${userId}`;
-}
-
-function loginChallengeKey(challenge: string): string {
-  return `passkey:challenge:login:${challenge}`;
 }
 
 function parseTransports(value: unknown): string[] {
@@ -173,22 +168,20 @@ export async function handlePasskeyRoutes(
   }
 
   // POST /auth/passkey/login/options — start a discoverable-credential sign-in.
+  //
+  // Stateless: this route serves anyone, so it writes nothing at all. The
+  // challenge is self-verifying (src/lib/passkey-challenge.ts) and checked on
+  // /login/verify, which is what removes the need for any ceiling here: there is
+  // no shared allowance a caller could spend to deny another user sign-in.
   if (url.pathname === "/auth/passkey/login/options" && request.method === "POST") {
-    // Unauthenticated and otherwise unlimited: claim this challenge's KV write
-    // against the shared daily cap before it lands (see src/lib/unauth-kv-budget.ts).
-    const reservation = await reserveUnauthKvWrites(env);
-    if (!reservation.ok) {
-      const refused = json({ ok: false, error: "Too many passkey sign-in attempts today; try again later." }, 429);
-      refused.headers.set("Retry-After", String(reservation.retryAfterSeconds));
-      return refused;
-    }
     const { origin, rpId } = requestOriginAndRpId(request);
-    const challenge = generateChallenge();
-    await env.OAUTH_KV.put(
-      loginChallengeKey(challenge),
-      JSON.stringify({ challenge, origin, rpId, expiresAt: Date.now() + CHALLENGE_TTL_SECONDS * 1000 }),
-      { expirationTtl: CHALLENGE_TTL_SECONDS },
-    );
+    let challenge: string;
+    try {
+      challenge = await mintLoginChallenge(env.AUTH_TOKEN, { origin, rpId });
+    } catch {
+      // Fails closed: without the signing secret no challenge can be trusted.
+      return json({ ok: false, error: "Passkey sign-in is unavailable" }, 503);
+    }
     return json({
       ok: true,
       challenge,
@@ -216,24 +209,28 @@ export async function handlePasskeyRoutes(
     } catch {
       return json({ ok: false, error: "Invalid credential" }, 400);
     }
-    const stored = await readStoredChallenge(env, loginChallengeKey(challenge));
-    if (!stored) return json({ ok: false, error: "Sign-in challenge expired" }, 400);
+    // Recompute the challenge's tag and check its expiry before any D1 or KV
+    // access. A challenge is accepted only if this server minted it for this
+    // origin and rpId, so nothing needed to be stored to issue one.
+    const { origin, rpId } = requestOriginAndRpId(request);
+    const checked = await verifyLoginChallenge(env.AUTH_TOKEN, challenge, { origin, rpId });
+    if (!checked.ok) return json({ ok: false, error: "Sign-in challenge expired" }, 400);
     const passkey = await env.DB.prepare(
       `SELECT id, user_id, public_key, alg, counter, rp_id FROM passkeys WHERE id = ?`,
     )
       .bind(credential.id)
       .first<{ id: string; user_id: string; public_key: string; alg: number; counter: number; rp_id: string }>();
     if (!passkey) return json({ ok: false, error: "Passkey not found" }, 401);
-    if (passkey.rp_id && stored.rpId && passkey.rp_id !== stored.rpId) {
+    if (passkey.rp_id && passkey.rp_id !== rpId) {
       return json({ ok: false, error: "Passkey was registered for a different address" }, 401);
     }
     let verified;
     try {
       verified = await verifyAuthenticationResponse({
         credential,
-        expectedChallenge: stored.challenge,
-        expectedOrigin: stored.origin,
-        expectedRpId: passkey.rp_id || stored.rpId,
+        expectedChallenge: challenge,
+        expectedOrigin: origin,
+        expectedRpId: passkey.rp_id || rpId,
         publicKey: passkey.public_key,
         alg: passkey.alg,
         storedCounter: Number(passkey.counter) || 0,
@@ -254,6 +251,12 @@ export async function handlePasskeyRoutes(
             ? "Your account is suspended. Ask a team admin to restore it."
             : "Unauthorized";
       return json({ ok: false, error, code }, 401);
+    }
+    // Single use, and only reachable from a verified assertion, so an
+    // unauthenticated caller can never cause this write. Refuse a challenge that
+    // was already spent before issuing a session.
+    if (!(await consumeLoginNonce(env, checked.nonce, checked.expiresAt))) {
+      return json({ ok: false, error: "This sign-in challenge was already used" }, 401);
     }
     const now = Date.now();
     const token = randomToken();

@@ -122,8 +122,9 @@ export default {
     try {
       if (url.pathname === "/oauth/register" && req.method === "POST") {
         // Unauthenticated and otherwise unlimited: claim this registration's KV
-        // write against the shared daily cap before the provider writes a client
-        // record (see src/lib/unauth-kv-budget.ts).
+        // write against the daily cap before the provider writes a client
+        // record (see src/lib/unauth-kv-budget.ts). Passkey sign-in is not
+        // budgeted: its challenge is stateless.
         const reservation = await reserveUnauthKvWrites(env);
         if (!reservation.ok) {
           const refused = json({ ok: false, error: "Too many client registrations today; try again later." }, 429);

@@ -1,12 +1,17 @@
 /**
  * Unauthenticated KV writes are bounded (security/fixes).
  *
- * POST /oauth/register and POST /auth/passkey/login/options each write a KV key
- * with no credential, so an unauthenticated loop could exhaust the account-wide
- * daily KV write quota that OAuth grants, config, the stats cache and
- * integrations also need. Both now pass through reserveUnauthKvWrites
- * (src/lib/unauth-kv-budget.ts), which caps them at MAX_UNAUTH_KV_WRITES_PER_DAY
- * per UTC day and answers 429 past it, without writing anything more.
+ * POST /oauth/register writes a KV client record with no credential, so an
+ * unauthenticated loop could exhaust the account-wide daily KV write quota that
+ * OAuth grants, config, the stats cache and integrations also need. It passes
+ * through reserveUnauthKvWrites (src/lib/unauth-kv-budget.ts), which caps it at
+ * MAX_UNAUTH_KV_WRITES_PER_DAY per UTC day and answers 429 past it, without
+ * writing anything more.
+ *
+ * POST /auth/passkey/login/options used to share this budget; it no longer
+ * writes anything at all (its challenge is stateless), and the tests that a
+ * spent budget cannot block passkey sign-in live with the passkey tests in
+ * test/integration/passkey-auth.test.ts.
  *
  * The real @cloudflare/workers-oauth-provider serves /oauth/register, so this
  * file stubs `cloudflare:workers` and un-mocks the provider (as
@@ -88,23 +93,5 @@ describe("unauthenticated KV writes are bounded", () => {
       date: expect.any(String),
       count: MAX_UNAUTH_KV_WRITES_PER_DAY,
     });
-  });
-
-  it("stops POST /auth/passkey/login/options at the cap, and writes nothing after it", async () => {
-    const loginOptions = () => worker.fetch(postJson("/auth/passkey/login/options", {}), env, ctx);
-
-    const first = await loginOptions();
-    expect(first.status).toBe(200);
-
-    const putSpy = vi.spyOn(kv as unknown as { put: (...args: unknown[]) => Promise<void> }, "put");
-    for (let i = 1; i < MAX_UNAUTH_KV_WRITES_PER_DAY; i++) {
-      expect((await loginOptions()).status).not.toBe(429);
-    }
-    const writesAtCap = putSpy.mock.calls.length;
-
-    const refused = await loginOptions();
-    expect(refused.status).toBe(429);
-    expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThan(0);
-    expect(putSpy.mock.calls.length).toBe(writesAtCap);
   });
 });

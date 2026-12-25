@@ -1,14 +1,19 @@
 /**
- * A shared self-imposed ceiling on the KV writes an unauthenticated caller can
- * trigger. POST /oauth/register and POST /auth/passkey/login/options each write
- * a KV key with no credential and no limit, so an unauthenticated loop could
- * exhaust the account-wide daily KV write quota that OAuth grants, config, the
- * stats cache and integrations also need. Push carries its own slice of the same
- * budget the same way (MAX_PUSH_KV_WRITES_PER_DAY, src/push/send.ts).
+ * A shared self-imposed ceiling on the KV writes POST /oauth/register can let an
+ * unauthenticated caller trigger. The route writes a KV client record with no
+ * credential and no limit, so an unauthenticated loop could exhaust the
+ * account-wide daily KV write quota that OAuth grants, config, the stats cache
+ * and integrations also need. Push carries its own slice of the same budget the
+ * same way (MAX_PUSH_KV_WRITES_PER_DAY, src/push/send.ts).
+ *
+ * POST /auth/passkey/login/options used to share this budget, which let one
+ * caller spend it and block every passkey sign-in. That route no longer writes
+ * anything: its challenge is stateless and self-verifying
+ * (src/lib/passkey-challenge.ts), so nothing on it can be spent to deny sign-in.
  *
  * One shared key holds {date, count} for the current UTC day, reset at UTC
  * midnight. A KV read or write failure FAILS OPEN: a KV blip must never break
- * sign-in.
+ * registration.
  */
 import type { Env } from "../env";
 
