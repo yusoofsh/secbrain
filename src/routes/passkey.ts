@@ -1,6 +1,8 @@
 import type { Env } from "../env";
 import { json } from "../lib/http";
 import { extractToken, hashToken, requireIdentity, resolveIdentityByUserId } from "../lib/identity";
+import { CHALLENGE_TTL_SECONDS, claimLoginNonce, mintLoginChallenge, verifyLoginChallenge } from "../lib/passkey-challenge";
+import type { LoginChallengeCheck } from "../lib/passkey-challenge";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -11,7 +13,6 @@ import {
 } from "../lib/webauthn";
 
 const RP_NAME = "Second Brain";
-const CHALLENGE_TTL_SECONDS = 300;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function requestOriginAndRpId(request: Request): { origin: string; rpId: string } {
@@ -21,10 +22,6 @@ function requestOriginAndRpId(request: Request): { origin: string; rpId: string 
 
 function registrationChallengeKey(userId: string): string {
   return `passkey:challenge:reg:${userId}`;
-}
-
-function loginChallengeKey(challenge: string): string {
-  return `passkey:challenge:login:${challenge}`;
 }
 
 function parseTransports(value: unknown): string[] {
@@ -172,14 +169,18 @@ export async function handlePasskeyRoutes(
   }
 
   // POST /auth/passkey/login/options — start a discoverable-credential sign-in.
+  //
+  // Stateless: the challenge is self-verifying and this route writes nothing, so
+  // no ceiling is needed on it (src/lib/passkey-challenge.ts).
   if (url.pathname === "/auth/passkey/login/options" && request.method === "POST") {
     const { origin, rpId } = requestOriginAndRpId(request);
-    const challenge = generateChallenge();
-    await env.OAUTH_KV.put(
-      loginChallengeKey(challenge),
-      JSON.stringify({ challenge, origin, rpId, expiresAt: Date.now() + CHALLENGE_TTL_SECONDS * 1000 }),
-      { expirationTtl: CHALLENGE_TTL_SECONDS },
-    );
+    let challenge: string;
+    try {
+      challenge = await mintLoginChallenge(env, { origin, rpId });
+    } catch {
+      // Fails closed: without the signing key no challenge can be trusted.
+      return json({ ok: false, error: "Passkey sign-in is unavailable" }, 503);
+    }
     return json({
       ok: true,
       challenge,
@@ -207,24 +208,33 @@ export async function handlePasskeyRoutes(
     } catch {
       return json({ ok: false, error: "Invalid credential" }, 400);
     }
-    const stored = await readStoredChallenge(env, loginChallengeKey(challenge));
-    if (!stored) return json({ ok: false, error: "Sign-in challenge expired" }, 400);
+    // Recompute the challenge's tag and check its expiry, with no D1 or KV
+    // access: it is accepted only if this server minted it for this origin and
+    // rpId, so issuing one needed no storage.
+    const { origin, rpId } = requestOriginAndRpId(request);
+    let checked: LoginChallengeCheck;
+    try {
+      checked = await verifyLoginChallenge(env, challenge, { origin, rpId });
+    } catch {
+      return json({ ok: false, error: "Passkey sign-in is unavailable" }, 503);
+    }
+    if (!checked.ok) return json({ ok: false, error: "Sign-in challenge expired" }, 400);
     const passkey = await env.DB.prepare(
       `SELECT id, user_id, public_key, alg, counter, rp_id FROM passkeys WHERE id = ?`,
     )
       .bind(credential.id)
       .first<{ id: string; user_id: string; public_key: string; alg: number; counter: number; rp_id: string }>();
     if (!passkey) return json({ ok: false, error: "Passkey not found" }, 401);
-    if (passkey.rp_id && stored.rpId && passkey.rp_id !== stored.rpId) {
+    if (passkey.rp_id && passkey.rp_id !== rpId) {
       return json({ ok: false, error: "Passkey was registered for a different address" }, 401);
     }
     let verified;
     try {
       verified = await verifyAuthenticationResponse({
         credential,
-        expectedChallenge: stored.challenge,
-        expectedOrigin: stored.origin,
-        expectedRpId: passkey.rp_id || stored.rpId,
+        expectedChallenge: challenge,
+        expectedOrigin: origin,
+        expectedRpId: passkey.rp_id || rpId,
         publicKey: passkey.public_key,
         alg: passkey.alg,
         storedCounter: Number(passkey.counter) || 0,
@@ -245,6 +255,11 @@ export async function handlePasskeyRoutes(
             ? "Your account is suspended. Ask a team admin to restore it."
             : "Unauthorized";
       return json({ ok: false, error, code }, 401);
+    }
+    // Single use: claim the challenge's nonce before issuing a session. Only a
+    // verified assertion reaches this, and a D1 failure refuses the sign-in.
+    if (!(await claimLoginNonce(env, checked.nonce, checked.expiresAt))) {
+      return json({ ok: false, error: "This sign-in challenge was already used" }, 401);
     }
     const now = Date.now();
     const token = randomToken();

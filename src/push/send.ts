@@ -390,6 +390,9 @@ async function sendOne(env: Env, sub: PushSubscriptionRow, payload: Record<strin
     });
     res = await fetch(subscription.endpoint, {
       method: "POST",
+      // A redirect from a push service is not a subscription move: following it
+      // would let a stored endpoint bounce the sender anywhere. Fail instead.
+      redirect: "error",
       headers: {
         "Content-Type": "application/octet-stream",
         "Content-Encoding": "aes128gcm",

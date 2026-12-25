@@ -6,7 +6,12 @@ import {
 } from "node:crypto";
 import { Buffer } from "node:buffer";
 
-/** Transport-independent implementation of the ChatGPT MCP Events webhook draft. */
+/**
+ * Transport-independent implementation of the ChatGPT MCP Events webhook draft.
+ * The subscription and delivery-backlog caps are per owner, each with a larger
+ * global ceiling: one tenant's full backlog or subscription count cannot deny
+ * the events feature to another tenant, while storage stays bounded.
+ */
 export interface EventDefinition {
   name: string;
   description: string;
@@ -162,6 +167,11 @@ function equal(a: string, b: string): boolean {
     y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
+/** Per-owner caps, each with a larger global ceiling so storage stays bounded. */
+const MAX_SUBSCRIPTIONS_PER_OWNER = 128;
+const MAX_SUBSCRIPTIONS_TOTAL = 4096;
+const MAX_DELIVERIES_PER_OWNER = 1000;
+const MAX_DELIVERIES_TOTAL = 10000;
 /** Storage and callback transport are deliberately mandatory; no memory-only production fallback. */
 export class EventHub {
   private queue: Promise<unknown> = Promise.resolve();
@@ -243,8 +253,15 @@ export class EventHub {
         (s) => s.expires > now,
       );
       const previous = active.find((s) => s.id === p.id);
-      if (!previous && active.length >= 128)
-        throw new EventError(-32000, "Event subscription limit reached");
+      if (!previous) {
+        // The cap is per owner: another tenant's subscriptions never count
+        // against this caller's, so one tenant cannot exhaust the feature.
+        const owned = active.filter((s) => s.owner === owner).length;
+        if (owned >= MAX_SUBSCRIPTIONS_PER_OWNER)
+          throw new EventError(-32000, "Event subscription limit reached");
+        if (active.length >= MAX_SUBSCRIPTIONS_TOTAL)
+          throw new EventError(-32000, "Event subscription limit reached");
+      }
       const s: Subscription = {
         id: p.id,
         owner,
@@ -348,7 +365,16 @@ export class EventHub {
     await this.serial(async () => {
       const now = this.now();
       const pending = await this.store.deliveries();
-      for (const s of await this.store.subscriptions()) {
+      const subs = await this.store.subscriptions();
+      const ownerOf = new Map(subs.map((s) => [s.id, s.owner]));
+      // Pending deliveries per owner, so an owner already at its own cap is
+      // skipped rather than stalling every other owner's emit.
+      const pendingByOwner = new Map<string, number>();
+      for (const d of pending) {
+        const owner = ownerOf.get(d.subscription);
+        if (owner) pendingByOwner.set(owner, (pendingByOwner.get(owner) ?? 0) + 1);
+      }
+      for (const s of subs) {
         if (
           (s.since !== undefined && Date.parse(timestamp) < s.since) ||
           s.name !== name ||
@@ -363,8 +389,13 @@ export class EventHub {
         const id = hash(s.id + ":" + s.generation + ":" + eventId);
         // Duplicate source observations must not reset delivery retry state.
         if (pending.some((d) => d.id === id)) continue;
-        if (pending.length >= 1000)
+        // At its own cap an owner's delivery is skipped, not thrown: one tenant's
+        // full backlog must never stall another tenant's delivery.
+        const ownerPending = pendingByOwner.get(s.owner) ?? 0;
+        if (ownerPending >= MAX_DELIVERIES_PER_OWNER) continue;
+        if (pending.length >= MAX_DELIVERIES_TOTAL)
           throw new EventError(-32000, "Event delivery backlog limit reached");
+        pendingByOwner.set(s.owner, ownerPending + 1);
         pending.push({
           id,
           subscription: s.id,

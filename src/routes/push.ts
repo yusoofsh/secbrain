@@ -7,10 +7,13 @@
  * device registers/unregisters here, and an admin can fire the sender
  * on demand for live testing.
  */
+import { isIP } from "node:net";
 import type { Env } from "../env";
 import { json } from "../lib/http";
 import { requireAdmin, requireIdentity } from "../lib/identity";
 import { readableWorkspaces, scopeWhere } from "../lib/scope";
+import { publicAddress } from "../lib/public-address";
+import { changesOf } from "../memory/versions";
 import { getOrCreateVapidKeys, recordPushOrigin } from "../push/vapid";
 import { toBase64Url } from "../push/base64url";
 import { newPushBudget, pushDueItems, sendTestNotification } from "../push/send";
@@ -35,6 +38,39 @@ function validSubscription(body: SubscriptionBody): body is Required<Subscriptio
     && typeof sub.keys.auth === "string" && !!sub.keys.auth.trim();
 }
 
+/**
+ * A push endpoint is a URL this deployment POSTs to on every notification, so an
+ * attacker-supplied one is an SSRF primitive (localhost, cloud metadata). It is
+ * validated like a webhook callback destination (src/events/webhook.ts): HTTPS
+ * on 443, no credentials or fragment, and a hostname that is neither a
+ * local/private name nor a non-public IP literal.
+ */
+export function validatePushEndpoint(endpoint: string): { ok: true } | { ok: false; error: string } {
+  let u: URL;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return { ok: false, error: "subscription.endpoint must be an absolute URL" };
+  }
+  if (u.protocol !== "https:") return { ok: false, error: "subscription.endpoint must use https" };
+  if (u.username || u.password) return { ok: false, error: "subscription.endpoint must not carry credentials" };
+  if (u.hash) return { ok: false, error: "subscription.endpoint must not carry a fragment" };
+  if (u.port && u.port !== "443") return { ok: false, error: "subscription.endpoint must use port 443" };
+  // URL.hostname keeps the brackets around an IPv6 literal; strip them so isIP
+  // and publicAddress see the bare address.
+  const hostname = u.hostname.replace(/^\[|\]$/g, "");
+  if (!hostname) return { ok: false, error: "subscription.endpoint must name a host" };
+  const host = hostname.toLowerCase();
+  if (
+    host === "localhost" || host.endsWith(".localhost") ||
+    host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa")
+  )
+    return { ok: false, error: "subscription.endpoint must be a public host" };
+  if (isIP(hostname) !== 0 && !publicAddress(hostname))
+    return { ok: false, error: "subscription.endpoint must not be a private or reserved address" };
+  return { ok: true };
+}
+
 export async function handlePushRoutes(
   request: Request,
   url: URL,
@@ -53,7 +89,8 @@ export async function handlePushRoutes(
   // POST /push/subscribe — one row per device, scoped to the caller's personal
   // workspace (a browser's notification permission belongs to the person using
   // it, not to whatever workspace their captures default to). Re-subscribing
-  // the same endpoint replaces the stored keys and clears any failure streak.
+  // the same endpoint replaces the stored keys and clears any failure streak;
+  // an endpoint already owned by another workspace is refused, never re-homed.
   if (url.pathname === "/push/subscribe" && request.method === "POST") {
     const auth = await requireIdentity(request, env);
     if (auth instanceof Response) return auth;
@@ -63,6 +100,8 @@ export async function handlePushRoutes(
     if (!validSubscription(body)) {
       return json({ ok: false, error: "subscription.endpoint and subscription.keys.{p256dh,auth} are required" }, 400);
     }
+    const endpoint = validatePushEndpoint(body.subscription.endpoint);
+    if (!endpoint.ok) return json({ ok: false, error: endpoint.error }, 400);
 
     const endpointHash = await sha256Hex(body.subscription.endpoint);
     const workspaceId = auth.personalWorkspaceId;
@@ -71,18 +110,26 @@ export async function handlePushRoutes(
     // cron-driven send has none to ask. See src/push/vapid.ts.
     await recordPushOrigin(env, new URL(request.url).origin);
 
-    await env.DB.prepare(
+    // The WHERE on DO UPDATE is the ownership boundary: on an endpoint_hash
+    // conflict for a DIFFERENT workspace the update matches 0 rows (SQLite
+    // applies the WHERE to the update, not the insert), so the write is refused
+    // below instead of silently re-homing another tenant's device.
+    const written = await env.DB.prepare(
       `INSERT INTO push_subscriptions (id, workspace_id, endpoint_hash, subscription_json, content_free, created_at, fail_count)
        VALUES (?, ?, ?, ?, ?, ?, 0)
        ON CONFLICT(endpoint_hash) DO UPDATE SET
          workspace_id = excluded.workspace_id,
          subscription_json = excluded.subscription_json,
          content_free = excluded.content_free,
-         fail_count = 0`,
+         fail_count = 0
+       WHERE push_subscriptions.workspace_id = excluded.workspace_id`,
     ).bind(
       crypto.randomUUID(), workspaceId, endpointHash,
       JSON.stringify(body.subscription), body.content_free ? 1 : 0, Date.now(),
     ).run();
+    if (changesOf(written) === 0) {
+      return json({ ok: false, error: "This push endpoint is already registered to another workspace." }, 409);
+    }
 
     return json({ ok: true });
   }
