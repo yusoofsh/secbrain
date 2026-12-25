@@ -1,7 +1,8 @@
 import type { Env } from "../env";
 import { json } from "../lib/http";
 import { extractToken, hashToken, requireIdentity, resolveIdentityByUserId } from "../lib/identity";
-import { CHALLENGE_TTL_SECONDS, consumeLoginNonce, mintLoginChallenge, verifyLoginChallenge } from "../lib/passkey-challenge";
+import { CHALLENGE_TTL_SECONDS, claimLoginNonce, mintLoginChallenge, verifyLoginChallenge } from "../lib/passkey-challenge";
+import type { LoginChallengeCheck } from "../lib/passkey-challenge";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -169,17 +170,15 @@ export async function handlePasskeyRoutes(
 
   // POST /auth/passkey/login/options — start a discoverable-credential sign-in.
   //
-  // Stateless: this route serves anyone, so it writes nothing at all. The
-  // challenge is self-verifying (src/lib/passkey-challenge.ts) and checked on
-  // /login/verify, which is what removes the need for any ceiling here: there is
-  // no shared allowance a caller could spend to deny another user sign-in.
+  // Stateless: the challenge is self-verifying and this route writes nothing, so
+  // no ceiling is needed on it (src/lib/passkey-challenge.ts).
   if (url.pathname === "/auth/passkey/login/options" && request.method === "POST") {
     const { origin, rpId } = requestOriginAndRpId(request);
     let challenge: string;
     try {
-      challenge = await mintLoginChallenge(env.AUTH_TOKEN, { origin, rpId });
+      challenge = await mintLoginChallenge(env, { origin, rpId });
     } catch {
-      // Fails closed: without the signing secret no challenge can be trusted.
+      // Fails closed: without the signing key no challenge can be trusted.
       return json({ ok: false, error: "Passkey sign-in is unavailable" }, 503);
     }
     return json({
@@ -209,11 +208,16 @@ export async function handlePasskeyRoutes(
     } catch {
       return json({ ok: false, error: "Invalid credential" }, 400);
     }
-    // Recompute the challenge's tag and check its expiry before any D1 or KV
-    // access. A challenge is accepted only if this server minted it for this
-    // origin and rpId, so nothing needed to be stored to issue one.
+    // Recompute the challenge's tag and check its expiry, with no D1 or KV
+    // access: it is accepted only if this server minted it for this origin and
+    // rpId, so issuing one needed no storage.
     const { origin, rpId } = requestOriginAndRpId(request);
-    const checked = await verifyLoginChallenge(env.AUTH_TOKEN, challenge, { origin, rpId });
+    let checked: LoginChallengeCheck;
+    try {
+      checked = await verifyLoginChallenge(env, challenge, { origin, rpId });
+    } catch {
+      return json({ ok: false, error: "Passkey sign-in is unavailable" }, 503);
+    }
     if (!checked.ok) return json({ ok: false, error: "Sign-in challenge expired" }, 400);
     const passkey = await env.DB.prepare(
       `SELECT id, user_id, public_key, alg, counter, rp_id FROM passkeys WHERE id = ?`,
@@ -252,10 +256,9 @@ export async function handlePasskeyRoutes(
             : "Unauthorized";
       return json({ ok: false, error, code }, 401);
     }
-    // Single use, and only reachable from a verified assertion, so an
-    // unauthenticated caller can never cause this write. Refuse a challenge that
-    // was already spent before issuing a session.
-    if (!(await consumeLoginNonce(env, checked.nonce, checked.expiresAt))) {
+    // Single use: claim the challenge's nonce before issuing a session. Only a
+    // verified assertion reaches this, and a D1 failure refuses the sign-in.
+    if (!(await claimLoginNonce(env, checked.nonce, checked.expiresAt))) {
       return json({ ok: false, error: "This sign-in challenge was already used" }, 401);
     }
     const now = Date.now();

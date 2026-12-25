@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import worker from "../../src/index";
 import { resetDatabaseInit } from "../../src/db/init";
 import { MAX_UNAUTH_KV_WRITES_PER_DAY, UNAUTH_KV_WRITE_COUNT_KEY, utcDate } from "../../src/lib/unauth-kv-budget";
+import { SPENT_NONCE_PREFIX, resetLoginChallengeKeyCache } from "../../src/lib/passkey-challenge";
 import { ensureOAuthNoExpiryMigration, resetOAuthNoExpiryMigrationLatch } from "../../src/oauth/no-expiry-migration";
 import { makeMemoryKV, makeTestEnv } from "../helpers/make-env";
 import { makeSqliteD1, type SqliteD1 } from "../helpers/sqlite-d1";
@@ -22,6 +23,9 @@ describe("Passkey authentication", () => {
     d1 = makeSqliteD1();
     kv = makeMemoryKV();
     env = makeTestEnv(undefined, { DB: d1.db as unknown as D1Database, OAUTH_KV: kv });
+    // Cold key cache: each test starts with an empty KV, so the first options
+    // call creates the MAC key and the write counts are deterministic.
+    resetLoginChallengeKeyCache();
     // Settle the OAuth no-expiry migration before anything is measured:
     // worker.fetch starts it off the response path, and its one KV write would
     // otherwise land inside a "writes nothing" window.
@@ -30,6 +34,7 @@ describe("Passkey authentication", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     d1?.close();
   });
 
@@ -185,7 +190,7 @@ describe("Passkey authentication", () => {
     return fixture;
   }
 
-  it("serves 500 login options with no KV or D1 write, and a real sign-in still succeeds", async () => {
+  it("serves 500 login options with at most one KV write and no D1 access, and a real sign-in still succeeds", async () => {
     const fixture = await registeredFixture();
 
     const putSpy = vi.spyOn(kv as unknown as { put: (...args: unknown[]) => Promise<void> }, "put");
@@ -194,8 +199,9 @@ describe("Passkey authentication", () => {
       const res = await call("POST", "/auth/passkey/login/options", {});
       expect(res.res.status).toBe(200);
     }
-    // The challenge is stateless: options wrote nothing to KV and touched D1 not at all.
-    expect(putSpy.mock.calls.length).toBe(0);
+    // One write creates the MAC key; every later challenge is signed with the
+    // cached key. Options touches D1 not at all.
+    expect(putSpy.mock.calls.length).toBe(1);
     expect(d1.issued.length).toBe(d1CallsBefore);
     putSpy.mockRestore();
 
@@ -228,20 +234,31 @@ describe("Passkey authentication", () => {
     expect(login.res.status).toBe(200);
   });
 
-  it("refuses a replayed challenge", async () => {
+  it("refuses a replay with ten seconds of the challenge left, after the isolate key cache is dropped", async () => {
+    // Real KV rejects an expirationTtl below 60s; mirror that so a return to a
+    // KV-TTL-based single use cannot pass here.
+    const realPut = kv.put.bind(kv) as (k: string, v: string, o?: { expirationTtl?: number }) => Promise<void>;
+    (kv as unknown as { put: typeof realPut }).put = async (key, value, options) => {
+      if (options?.expirationTtl !== undefined && options.expirationTtl < 60) {
+        throw new Error("KV rejects expirationTtl below 60");
+      }
+      return realPut(key, value, options);
+    };
+
     const fixture = await registeredFixture();
     const loginOptions = await call("POST", "/auth/passkey/login/options", {});
     const challenge = loginOptions.data.challenge;
 
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 290_000);
     const first = await call(
       "POST",
       "/auth/passkey/login/verify",
       { credential: await fixture.makeAssertion(challenge, 1) },
     );
     expect(first.res.status).toBe(200);
+    nowSpy.mockRestore();
 
-    // A fresh assertion over the same challenge — counter advanced past the
-    // stored one, so every other check passes — is refused: it is single use.
+    resetLoginChallengeKeyCache(); // the next verify re-reads the key from KV
     const replay = await call(
       "POST",
       "/auth/passkey/login/verify",
@@ -251,7 +268,27 @@ describe("Passkey authentication", () => {
     expect(replay.data.token).toBeUndefined();
   });
 
-  it("issues at most one session when two verifies of the same assertion race", async () => {
+  it("does not let a spent-challenge marker authenticate", async () => {
+    const fixture = await registeredFixture();
+    const loginOptions = await call("POST", "/auth/passkey/login/options", {});
+    const login = await call(
+      "POST",
+      "/auth/passkey/login/verify",
+      { credential: await fixture.makeAssertion(loginOptions.data.challenge, 1) },
+    );
+    expect(login.res.status).toBe(200);
+
+    const marker = (await d1.db
+      .prepare(`SELECT token_hash FROM passkey_sessions WHERE token_hash LIKE ?`)
+      .bind(`${SPENT_NONCE_PREFIX}%`)
+      .first()) as { token_hash: string } | null;
+    expect(marker?.token_hash).toBeTruthy();
+
+    const list = await call("GET", "/list?n=1", undefined, marker!.token_hash);
+    expect(list.res.status).toBe(401);
+  });
+
+  it("issues one session when two verifies of the same assertion race", async () => {
     const fixture = await registeredFixture();
     const loginOptions = await call("POST", "/auth/passkey/login/options", {});
     const challenge = loginOptions.data.challenge;
@@ -263,5 +300,46 @@ describe("Passkey authentication", () => {
       call("POST", "/auth/passkey/login/verify", { credential: second }),
     ]);
     expect([a.res.status, b.res.status].sort()).toEqual([200, 401]);
+
+    const sessions = (await d1.db
+      .prepare(`SELECT COUNT(*) AS n FROM passkey_sessions WHERE token_hash NOT LIKE ?`)
+      .bind(`${SPENT_NONCE_PREFIX}%`)
+      .first()) as { n: number } | null;
+    expect(sessions?.n).toBe(1);
+  });
+
+  it("refuses sign-in when the single-use claim cannot be written", async () => {
+    const fixture = await registeredFixture();
+    const loginOptions = await call("POST", "/auth/passkey/login/options", {});
+    const credential = await fixture.makeAssertion(loginOptions.data.challenge, 1);
+
+    const realPrepare = d1.db.prepare.bind(d1.db);
+    vi.spyOn(d1.db as unknown as { prepare: (sql: string) => unknown }, "prepare").mockImplementation(
+      (sql: string) => {
+        if (sql.includes("ON CONFLICT")) throw new Error("D1 is unavailable");
+        return realPrepare(sql);
+      },
+    );
+
+    let refused = false;
+    let body: { token?: unknown } = {};
+    let outcome = "";
+    try {
+      const res = await call("POST", "/auth/passkey/login/verify", { credential });
+      outcome = `status ${res.res.status}`;
+      refused = res.res.status >= 400;
+      body = res.data;
+    } catch (e) {
+      outcome = `threw ${(e as Error).message}`;
+      refused = true;
+    }
+    expect(outcome).toContain("D1 is unavailable");
+    expect(refused).toBe(true);
+    expect(body.token).toBeUndefined();
+    const sessions = (await d1.db
+      .prepare(`SELECT COUNT(*) AS n FROM passkey_sessions WHERE token_hash NOT LIKE ?`)
+      .bind(`${SPENT_NONCE_PREFIX}%`)
+      .first()) as { n: number } | null;
+    expect(sessions?.n).toBe(0);
   });
 });

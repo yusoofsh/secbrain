@@ -1,16 +1,10 @@
 /**
  * Unauthenticated KV writes are bounded (security/fixes).
  *
- * POST /oauth/register writes a KV client record with no credential, so an
- * unauthenticated loop could exhaust the account-wide daily KV write quota that
- * OAuth grants, config, the stats cache and integrations also need. It passes
- * through reserveUnauthKvWrites (src/lib/unauth-kv-budget.ts), which caps it at
- * MAX_UNAUTH_KV_WRITES_PER_DAY per UTC day and answers 429 past it, without
- * writing anything more.
- *
- * POST /auth/passkey/login/options used to share this budget; it no longer
- * writes anything at all (its challenge is stateless), and the tests that a
- * spent budget cannot block passkey sign-in live with the passkey tests in
+ * POST /oauth/register passes through reserveUnauthKvWrites
+ * (src/lib/unauth-kv-budget.ts), which caps it at MAX_UNAUTH_KV_WRITES_PER_DAY
+ * per UTC day and answers 429 past it, writing nothing more. Passkey sign-in is
+ * not budgeted; that a spent budget cannot block it is covered in
  * test/integration/passkey-auth.test.ts.
  *
  * The real @cloudflare/workers-oauth-provider serves /oauth/register, so this

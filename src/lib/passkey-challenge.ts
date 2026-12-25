@@ -1,24 +1,17 @@
 /**
  * Stateless passkey login challenges.
  *
- * POST /auth/passkey/login/options serves anyone, so it must not write storage.
- * A route that writes on demand can be driven in a loop, and any ceiling placed
- * on it (a daily KV budget, a per-IP cap) spends a shared allowance that one
- * caller can exhaust to deny every other user their sign-in. So the challenge is
- * made verifiable on its own instead of stored: a WebAuthn-valid base64url
- * string carrying a random nonce, an expiry and an HMAC-SHA-256 tag over a
+ * POST /auth/passkey/login/options writes nothing: the challenge it returns is
+ * self-verifying, so issuing one needs no storage and the route needs no
+ * ceiling. It is a WebAuthn-valid base64url string holding a version byte, a
+ * random 128-bit nonce, an expiry (Unix ms) and an HMAC-SHA-256 tag over a
  * domain-separation label, the nonce, the expiry and the request's origin and
  * rpId. Verification recomputes the tag, so a challenge is accepted only if this
- * server minted it for this origin and rpId. Minting one touches no storage.
+ * server minted it for that origin and rpId.
  *
- * The MAC key is derived from AUTH_TOKEN, the deployment's server-only secret
- * binding, with HKDF-SHA-256 and a fixed info string so the subkey is distinct
- * from every other use of that secret. An absent secret fails closed: no
- * challenge is minted and none is accepted.
- *
- * Single use is a separate, best-effort step taken only after a passkey
- * assertion has verified, so an unauthenticated caller cannot cause a write. See
- * consumeLoginNonce for its race limits.
+ * The MAC key is 256 random bits, created on first use and kept in OAUTH_KV. It
+ * is never derived from another secret and never leaves the server. Signing and
+ * verification both fail closed when the key cannot be loaded.
  */
 import type { Env } from "../env";
 import { b64urlDecode, b64urlEncode } from "./webauthn";
@@ -26,13 +19,19 @@ import { b64urlDecode, b64urlEncode } from "./webauthn";
 /** How long a minted challenge stays acceptable. */
 export const CHALLENGE_TTL_SECONDS = 300;
 
+/** Where the deployment's challenge MAC key lives in OAUTH_KV. */
+export const CHALLENGE_KEY_KV_KEY = "passkey:login-challenge-key";
+
+/** Marker prefix for spent nonces in passkey_sessions; see claimLoginNonce. */
+export const SPENT_NONCE_PREFIX = "spent-challenge:";
+
 const VERSION = 0x01;
+const KEY_BYTES = 32;
 const NONCE_BYTES = 16; // 128 bits, the WebAuthn minimum
 const EXPIRY_BYTES = 8; // Unix ms, big-endian
 const TAG_BYTES = 32; // HMAC-SHA-256
 const TOKEN_BYTES = 1 + NONCE_BYTES + EXPIRY_BYTES + TAG_BYTES;
 const LABEL = "secbrain/passkey/login-challenge/v1";
-const KEY_INFO = "secbrain/passkey/login-challenge-key/v1";
 
 const encoder = new TextEncoder();
 
@@ -56,20 +55,7 @@ function readUint64BE(bytes: Uint8Array): number {
   return Number(new DataView(bytes.buffer, bytes.byteOffset, EXPIRY_BYTES).getBigUint64(0));
 }
 
-/** HKDF-SHA-256 subkey for the challenge MAC. Fails closed when AUTH_TOKEN is unset. */
-async function challengeMacKey(authToken: string | undefined): Promise<CryptoKey> {
-  if (!authToken) throw new Error("AUTH_TOKEN is not configured");
-  const base = await crypto.subtle.importKey("raw", encoder.encode(authToken), "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode(KEY_INFO) },
-    base,
-    { name: "HMAC", hash: "SHA-256", length: 256 },
-    false,
-    ["sign", "verify"],
-  );
-}
-
-/** label 0x00 nonce expiry 0x00 origin 0x00 rpId — no field can be ambiguous with another. */
+/** label 0x00 nonce expiry 0x00 origin 0x00 rpId — no field is ambiguous with another. */
 function macInput(nonce: Uint8Array, expiry: Uint8Array, origin: string, rpId: string): Uint8Array {
   return concatBytes([
     encoder.encode(LABEL),
@@ -83,6 +69,38 @@ function macInput(nonce: Uint8Array, expiry: Uint8Array, origin: string, rpId: s
   ]);
 }
 
+let cachedKey: CryptoKey | null = null;
+
+/** Test-only: drop the in-isolate key cache so the next call re-reads KV. */
+export function resetLoginChallengeKeyCache(): void {
+  cachedKey = null;
+}
+
+async function importChallengeKey(encoded: string): Promise<CryptoKey> {
+  const raw = b64urlDecode(encoded);
+  if (raw.length !== KEY_BYTES) throw new Error("stored challenge key is not 32 bytes");
+  return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+/**
+ * The deployment's challenge MAC key, cached in this isolate. Only the first
+ * ever call writes. A concurrent isolate may create one at the same time; the
+ * re-read after the write settles same-colo races, and the result is not cached
+ * here so the next call picks up whichever value settled.
+ */
+export async function loginChallengeKey(env: Env): Promise<CryptoKey> {
+  if (cachedKey) return cachedKey;
+  const stored = await env.OAUTH_KV.get(CHALLENGE_KEY_KV_KEY);
+  if (stored) {
+    cachedKey = await importChallengeKey(stored);
+    return cachedKey;
+  }
+  await env.OAUTH_KV.put(CHALLENGE_KEY_KV_KEY, b64urlEncode(crypto.getRandomValues(new Uint8Array(KEY_BYTES))));
+  const settled = await env.OAUTH_KV.get(CHALLENGE_KEY_KV_KEY);
+  if (!settled) throw new Error("challenge key did not persist");
+  return importChallengeKey(settled);
+}
+
 export interface LoginChallengeContext {
   origin: string;
   rpId: string;
@@ -93,13 +111,13 @@ export interface LoginChallengeContext {
  * `nonce` is test-only; production always draws a fresh random one.
  */
 export async function mintLoginChallenge(
-  authToken: string | undefined,
+  env: Env,
   { origin, rpId }: LoginChallengeContext,
   now = Date.now(),
   ttlSeconds = CHALLENGE_TTL_SECONDS,
   nonce?: Uint8Array,
 ): Promise<string> {
-  const key = await challengeMacKey(authToken);
+  const key = await loginChallengeKey(env);
   const bytes = nonce ?? crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   if (bytes.length !== NONCE_BYTES) throw new Error(`nonce must be ${NONCE_BYTES} bytes`);
   const expiry = uint64BE(now + ttlSeconds * 1000);
@@ -113,21 +131,16 @@ export type LoginChallengeCheck =
 
 /**
  * Recomputes the tag and checks the expiry against `origin`/`rpId`, with no D1
- * or KV access. The tag comparison is `crypto.subtle.verify`, which is constant
- * time in the tag. A challenge minted for another origin or rpId fails the tag.
+ * or KV access. The tag comparison is `crypto.subtle.verify`, constant time in
+ * the tag. Throws only when the key cannot be loaded.
  */
 export async function verifyLoginChallenge(
-  authToken: string | undefined,
+  env: Env,
   token: string,
   { origin, rpId }: LoginChallengeContext,
   now = Date.now(),
 ): Promise<LoginChallengeCheck> {
-  let key: CryptoKey;
-  try {
-    key = await challengeMacKey(authToken);
-  } catch {
-    return { ok: false, reason: "malformed" };
-  }
+  const key = await loginChallengeKey(env);
   let bytes: Uint8Array;
   try {
     bytes = b64urlDecode(token);
@@ -146,45 +159,22 @@ export async function verifyLoginChallenge(
   return { ok: true, nonce: b64urlEncode(nonce), expiresAt };
 }
 
-// Nonces already spent, by this isolate and still live. The map is a process
-// cache in front of the KV record, not a second source of truth: see below.
-const consumedInIsolate = new Map<string, number>();
-
-/** Prune spent-and-expired entries so the map cannot grow without bound. */
-function pruneConsumed(now: number): void {
-  for (const [nonce, expiresAt] of consumedInIsolate) {
-    if (expiresAt <= now) consumedInIsolate.delete(nonce);
-  }
-}
-
 /**
- * Records a verified nonce as consumed, returning false when it already was.
+ * Claims a verified nonce, returning false when it was already claimed.
  *
- * Within one isolate the claim is atomic: the check and the set run with no
- * await between them, so two concurrent verifies of the same assertion cannot
- * both win. Across isolates the KV record is the backstop, and KV is eventually
- * consistent (a write can take up to about 60s to reach every location), so a
- * replay or a concurrent verify landing in another isolate inside that window
- * can still be accepted; the cost is one extra session token for the same user.
- * A KV failure fails open, matching the rest of sign-in: losing the cross-isolate
- * record is the whole cost, and refusing a real sign-in on a KV blip is not.
+ * The claim is one row in passkey_sessions, keyed on a token_hash that carries
+ * SPENT_NONCE_PREFIX, which hashToken never emits, so no session lookup can
+ * match it. `ON CONFLICT DO NOTHING` makes the insert atomic: exactly one
+ * changed row means this caller won. The row's expires_at is the challenge
+ * expiry, so the expired-session cleanup removes it with the sessions. A D1
+ * error propagates, refusing sign-in rather than failing open.
  */
-export async function consumeLoginNonce(
-  env: Env,
-  nonce: string,
-  expiresAt: number,
-  now = Date.now(),
-): Promise<boolean> {
-  const held = consumedInIsolate.get(nonce);
-  if (held !== undefined && held > now) return false;
-  if (consumedInIsolate.size >= 1000) pruneConsumed(now);
-  consumedInIsolate.set(nonce, expiresAt);
-  const key = `passkey:login-nonce:${nonce}`;
-  try {
-    if (await env.OAUTH_KV.get(key)) return false;
-    await env.OAUTH_KV.put(key, "1", { expirationTtl: Math.max(1, Math.ceil((expiresAt - now) / 1000)) });
-  } catch (e) {
-    console.error("passkey-challenge: nonce KV read/write failed; allowing the sign-in (failing open):", e);
-  }
-  return true;
+export async function claimLoginNonce(env: Env, nonce: string, expiresAt: number, now = Date.now()): Promise<boolean> {
+  const result = await env.DB.prepare(
+    `INSERT INTO passkey_sessions (token_hash, user_id, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT(token_hash) DO NOTHING`,
+  )
+    .bind(SPENT_NONCE_PREFIX + nonce, SPENT_NONCE_PREFIX, expiresAt, now)
+    .run();
+  const changed = result.meta?.changes ?? (result.meta as { rows_written?: number } | undefined)?.rows_written ?? 0;
+  return changed === 1;
 }
