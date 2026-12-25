@@ -164,17 +164,18 @@ export async function verifyLoginChallenge(
  *
  * The claim is one row in passkey_sessions, keyed on a token_hash that carries
  * SPENT_NONCE_PREFIX, which hashToken never emits, so no session lookup can
- * match it. `ON CONFLICT DO NOTHING` makes the insert atomic: exactly one
- * changed row means this caller won. The row's expires_at is the challenge
- * expiry, so the expired-session cleanup removes it with the sessions. A D1
- * error propagates, refusing sign-in rather than failing open.
+ * match it. `ON CONFLICT DO NOTHING ... RETURNING` makes the insert atomic and
+ * answers with the row only for the caller that inserted it; D1 documents
+ * result.meta.changes as approximate, so the returned row is what decides the
+ * win. The row's expires_at is the challenge expiry, so the expired-session
+ * cleanup removes it with the sessions. A D1 error propagates, refusing sign-in
+ * rather than failing open.
  */
 export async function claimLoginNonce(env: Env, nonce: string, expiresAt: number, now = Date.now()): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `INSERT INTO passkey_sessions (token_hash, user_id, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT(token_hash) DO NOTHING`,
+  const row = await env.DB.prepare(
+    `INSERT INTO passkey_sessions (token_hash, user_id, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT(token_hash) DO NOTHING RETURNING token_hash`,
   )
     .bind(SPENT_NONCE_PREFIX + nonce, SPENT_NONCE_PREFIX, expiresAt, now)
-    .run();
-  const changed = result.meta?.changes ?? (result.meta as { rows_written?: number } | undefined)?.rows_written ?? 0;
-  return changed === 1;
+    .first<{ token_hash: string }>();
+  return row !== null;
 }
