@@ -132,8 +132,10 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // MOVED -1 (7b69dde6 comment trim): a comment above admin.ts's own life filter shrank by 1 line.
   // MOVED by the /stats cache (src/lib/stats-cache.ts) and by top_tags now reading tag_counts, which dropped one entries read.
   "src/routes/admin.ts": [642, 669, 694, 769, 794, 843, 892, 897, 1036, 1043, 1160, 1166, 1495, 1587, 1617, 1734],
-  // MOVED +1 (R16): entries.ts imports supersededBySql.
-  "src/routes/entries.ts": [42, 64, 95],
+  // MOVED +8/+15/+16 by the /tags?counts=1 KV tally cache (src/tags/counts-cache.ts):
+  // its import, tagCountsResponse helper and cache read/write added lines above each
+  // of these reads; recomputed against the real scanner output.
+  "src/routes/entries.ts": [50, 79, 111],
 };
 
 /**
