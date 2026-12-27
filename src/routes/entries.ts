@@ -21,11 +21,19 @@ import { resolveConfig } from "../config";
 import { STATUS_VALUES, type MemoryStatus } from "../memory/status";
 import { parseSupersededBy, validitySummary } from "../recall/validity-view";
 import { getTagVocabulary } from "../tags/vocabulary";
+import { readCachedTagCounts, writeCachedTagCounts, type TagCount } from "../tags/counts-cache";
 import { projectRowsOf } from "../projects/registry";
 import { supersededBySql } from "../memory/validity";
 
 /** Most entries GET /tags?counts=1 reads; matches the /projects counts cap. */
 const TAG_COUNTS_SCAN_LIMIT = 5000;
+
+/** The counts body plus the X-Counts-Approximate flag its scan earned, cache hit or miss. */
+function tagCountsResponse(body: TagCount[], approx: boolean): Response {
+  const response = json(body);
+  if (approx) response.headers.set("X-Counts-Approximate", "1");
+  return response;
+}
 
 export async function handleEntriesRoutes(
   request: Request,
@@ -52,14 +60,21 @@ export async function handleEntriesRoutes(
   if (url.pathname === "/tags" && request.method === "GET") {
     const auth = await requireIdentity(request, env);
     if (auth instanceof Response) return auth;
-    const tags = await getTagVocabulary(env, ctx, auth);
     const counts = url.searchParams.get("counts");
-    if (counts !== "1" && counts !== "true") return json(tags);
+    if (counts !== "1" && counts !== "true") return json(await getTagVocabulary(env, ctx, auth));
 
     // counts=1: the same tags with how many memories carry each. One bounded scan of
     // the caller's rows, tallied here; the cached vocabulary keeps the tag set and order.
     // A capped scan undercounts, so it says so in a header rather than the body shape.
+    //
+    // Served from KV for a few minutes: the scan still runs on every project-detail
+    // open, and rows_read reaches the cap on any brain past 5,000 entries. Keyed by
+    // this caller's scope, see src/tags/counts-cache.ts.
     const scope = scopeWhere(auth);
+    const cached = await readCachedTagCounts(env, scope);
+    if (cached) return tagCountsResponse(cached.body, cached.approx);
+
+    const tags = await getTagVocabulary(env, ctx, auth);
     const { results } = await env.DB.prepare(
       `SELECT tags FROM entries WHERE ${scope.clause} LIMIT ${TAG_COUNTS_SCAN_LIMIT}`
     ).bind(...scope.bindings).all<{ tags: string }>();
@@ -72,9 +87,10 @@ export async function handleEntriesRoutes(
         if (typeof tag === "string") tally.set(tag, (tally.get(tag) ?? 0) + 1);
       }
     }
-    const response = json(tags.map(tag => ({ tag, count: tally.get(tag) ?? 0 })));
-    if (results.length >= TAG_COUNTS_SCAN_LIMIT) response.headers.set("X-Counts-Approximate", "1");
-    return response;
+    const body = tags.map(tag => ({ tag, count: tally.get(tag) ?? 0 }));
+    const approx = results.length >= TAG_COUNTS_SCAN_LIMIT;
+    ctx.waitUntil(writeCachedTagCounts(env, scope, { body, approx }));
+    return tagCountsResponse(body, approx);
   }
 
   // GET /export — complete backup, entries oldest first: a restore inserts in this order and

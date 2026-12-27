@@ -150,6 +150,46 @@ describe("GET /tags?counts=1", () => {
     expect(entryStatements[0]).not.toMatch(/GROUP BY|json_each/i);
   });
 
+  it("serves a second call from the KV tally with zero entries statements", async () => {
+    seed("a", aliceWs, ["react", "work"]);
+    seed("b", aliceWs, ["react"]);
+    await call("/tags", ALICE); // warms the KV vocabulary
+    await settle();
+
+    const first = await call("/tags?counts=1", ALICE);
+    expect(await first.json()).toEqual([
+      { tag: "react", count: 2 },
+      { tag: "work", count: 1 },
+    ]);
+    await settle(); // the tally put is deferred to ctx.waitUntil
+
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const res = await call("/tags?counts=1", ALICE);
+    const sql = prepare.mock.calls.map(c => String(c[0]));
+    prepare.mockRestore();
+
+    expect(await res.json()).toEqual([
+      { tag: "react", count: 2 },
+      { tag: "work", count: 1 },
+    ]);
+    expect(sql.filter(s => /\bFROM entries\b/i.test(s))).toHaveLength(0);
+  });
+
+  it("keeps the approximate flag on a cached hit", async () => {
+    const insert = sqlite.db.prepare(`INSERT INTO entries (id, content, tags, source, created_at, updated_at, vector_ids, workspace_id, actor_id) VALUES (?, 'n', '["bulk"]', 'test', 1, 1, '[]', ?, ?)`);
+    for (let i = 0; i < 5001; i++) insert.bind(`bulk-${i}`, aliceWs, aliceId).run();
+
+    const first = await call("/tags?counts=1", ALICE);
+    expect(first.headers.get("X-Counts-Approximate")).toBe("1");
+    await first.json();
+    await settle();
+
+    const second = await call("/tags?counts=1", ALICE);
+    expect(second.headers.get("X-Counts-Approximate")).toBe("1");
+    const body = await second.json() as { tag: string; count: number }[];
+    expect(body).toEqual([{ tag: "bulk", count: 5000 }]);
+  });
+
   it("flags approximate counts when the scan hits its cap, without changing the body shape", async () => {
     const insert = sqlite.db.prepare(`INSERT INTO entries (id, content, tags, source, created_at, updated_at, vector_ids, workspace_id, actor_id) VALUES (?, 'n', '["bulk"]', 'test', 1, 1, '[]', ?, ?)`);
     for (let i = 0; i < 5001; i++) insert.bind(`bulk-${i}`, aliceWs, aliceId).run();
