@@ -131,7 +131,7 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // the same base; recomputed against the real scanner output on the merged tree, not hand-combined.
   // MOVED -1 (7b69dde6 comment trim): a comment above admin.ts's own life filter shrank by 1 line.
   // MOVED by the /stats cache (src/lib/stats-cache.ts) and by top_tags now reading tag_counts, which dropped one entries read.
-  "src/routes/admin.ts": [642, 669, 694, 769, 794, 843, 892, 897, 1036, 1043, 1160, 1166, 1495, 1587, 1617, 1734],
+  "src/routes/admin.ts": [642, 669, 713, 801, 826, 875, 924, 929, 1068, 1075, 1192, 1198, 1527, 1619, 1649, 1766],
   // MOVED +8/+15/+16 by the /tags?counts=1 KV tally cache (src/tags/counts-cache.ts):
   // its import, tagCountsResponse helper and cache read/write added lines above each
   // of these reads; recomputed against the real scanner output.
