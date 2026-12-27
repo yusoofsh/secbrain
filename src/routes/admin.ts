@@ -684,17 +684,49 @@ export async function handleAdminRoutes(
     ]);
 
     const cutoff = Date.now() - 86400000;
-    const digestCandidates: { tag: string; count: number }[] = [];
-    for (const row of candidateRows.results as any[]) {
-      // Scoped to match the query that produced `row`: "has this tag already
-      // been digested?" has to be asked of the same rows the tag was counted
-      // over, or a colleague's digest in an unreadable workspace silently
-      // removes a real candidate from the admin's own list.
+    // One statement for the whole candidate list, not one per candidate: this
+    // asked "has this tag already been digested?" of ten tags with ten
+    // identically-shaped probes, after the candidate scan had already run, and
+    // each probe was a full statement bill against D1's daily read allowance.
+    //
+    // The per-candidate pattern is still tagLikePattern(), still bound, and the
+    // match is still run against the JSON text rather than against a decoded
+    // json_each value. That is deliberate. LIKE is ASCII case-insensitive and
+    // the escaped pattern is what decides both the `_`/`%` wildcards and the
+    // documented fail-closed case of a tag containing `"`. Comparing decoded
+    // values (`j.value IN (...)`) would change which candidates survive.
+    //
+    // Every EXISTS is a correlated seek on idx_entries_workspace_created, so
+    // this reads no more rows than the loop did — it just stops paying ten
+    // statement round trips for them. Scoped to match the query that produced
+    // the candidates: "already digested?" has to be asked of the same rows the
+    // tag was counted over, or a colleague's digest in an unreadable workspace
+    // silently removes a real candidate from the admin's own list.
+    const candidates = candidateRows.results as { tag: string; count: number }[];
+    const existingTags = new Set<string>();
+    if (candidates.length) {
+      // One SELECT per candidate supplies the escaped pattern. UNION ALL, not
+      // VALUES-with-columns: the bind order stays tag, pattern, tag, pattern,
+      // which is what the bind below mirrors.
+      const candidateSelects = candidates.map(() => "SELECT ? AS tag, ? AS pattern").join(" UNION ALL ");
       const existing = await env.DB.prepare(
-        `SELECT id FROM entries WHERE tags LIKE '%"synthesized"%' AND tags LIKE ? ${TAG_LIKE_ESCAPE} AND created_at > ? AND ${scope.clause} LIMIT 1`
-      ).bind(tagLikePattern(row.tag as string), cutoff, ...scope.bindings).first();
-      if (!existing) digestCandidates.push({ tag: row.tag as string, count: row.count as number });
+        `SELECT c.tag AS tag
+           FROM (${candidateSelects}) c
+          WHERE EXISTS (
+            SELECT 1 FROM entries e
+             WHERE e.tags LIKE '%"synthesized"%'
+               AND e.tags LIKE c.pattern ${TAG_LIKE_ESCAPE}
+               AND e.created_at > ?
+               AND ${scope.clause}
+          )`
+      ).bind(
+        ...candidates.flatMap(r => [r.tag, tagLikePattern(r.tag)]),
+        cutoff,
+        ...scope.bindings,
+      ).all();
+      for (const row of existing.results as { tag: string }[]) existingTags.add(row.tag);
     }
+    const digestCandidates = candidates.filter(r => !existingTags.has(r.tag));
 
     const body = {
       count: (summary?.count as number) ?? 0,
