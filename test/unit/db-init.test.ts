@@ -92,10 +92,12 @@ const ALL_OBJECTS = ["entries", "idx_entries_created_at", "idx_entries_source", 
   "idx_edges_legacy_workspace",
   // Web Push subscriptions.
   "push_subscriptions", "idx_push_subscriptions_workspace",
+  // Daily cap on OAuth client registrations.
+  "oauth_registration_count",
   // Sampled recall log (T-0089.5.2 Part A).
   "recall_log", "idx_recall_log_ws",
   // Content history and soft delete (T-0089.1.1, T-0089.1.2).
-  "entry_versions", "idx_entry_versions_entry", "entries_trash", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
+  "entry_versions", "idx_entry_versions_entry", "idx_entry_versions_release_nonce", "entries_trash", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
   // Trigram document counts that price distillation's df counts.
   "entries_fts_vocab",
   "entries_fts",
@@ -319,7 +321,8 @@ describe("initializeDatabase updated_at migration", () => {
       // MOVED 83 -> 84 by idx_edges_legacy_workspace, the partial index behind the legacy edges backfill.
       // MOVED 84 -> 89 by tag_counts, its three triggers, and the GROUP BY seed (five prepared statements).
       // MOVED 89 -> 94 by passkeys, passkey_sessions and their three indexes.
-      expect(migrated).toBe(94); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
+      // MOVED 94 -> 96 by the oauth_registration_count table and idx_entry_versions_release_nonce.
+      expect(migrated).toBe(96); // measured on the merged tree (T5 recall_log objects + Track 2 validity ALTERs + T7 ledger/standing indexes + entry_events actor/held/life_end indexes)
       expect(execd.length + prepared.length).toBe(migrated + 3); // three probes total
       expect(prepared).toHaveLength(21); // three probes plus eighteen prepared DDLs (four capsule triggers, entries_fts + its three triggers, entry_counts + its three triggers + its seed, tag_counts + its three triggers + its seed)
       expect(touchesEntries(execd)).toEqual([]);
@@ -696,7 +699,8 @@ describe("initializeDatabase against real SQLite", () => {
     // MOVED 77 -> 78 by idx_edges_legacy_workspace.
     // MOVED 78 -> 79 by tag_counts's creation batch (one batch call on real SQLite).
     // MOVED 79 -> 84 by passkeys, passkey_sessions and their three indexes.
-    expect(cold).toBe(84); // one probe, then the 83 statements a new brain needs
+    // MOVED 84 -> 86 by the oauth_registration_count table and idx_entry_versions_release_nonce.
+    expect(cold).toBe(86); // one probe, then the 85 statements a new brain needs
     expect(d1.issued).toHaveLength(1);
     expect(d1.issued[0]).toMatch(PROBE);
   });

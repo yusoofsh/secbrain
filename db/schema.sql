@@ -233,6 +233,13 @@ CREATE TABLE IF NOT EXISTS maintenance_cursor (
 INSERT INTO maintenance_cursor (id, workspace_id, advanced_at) VALUES (1, '', 0)
   ON CONFLICT DO NOTHING;
 
+-- Single-row daily counter behind the /oauth/register cap (src/lib/auth-rate-limit.ts).
+CREATE TABLE IF NOT EXISTS oauth_registration_count (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  day TEXT NOT NULL,
+  n INTEGER NOT NULL
+);
+
 -- Capsule-only index: missing project ids never scan ordinary memories.
 CREATE INDEX IF NOT EXISTS idx_entries_capsule ON entries(workspace_id, id)
 WHERE instr(lower(tags), '"capsule:') > 0;
@@ -341,6 +348,7 @@ CREATE TABLE IF NOT EXISTS entry_versions (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_versions_entry ON entry_versions(entry_id, seq);
+CREATE INDEX IF NOT EXISTS idx_entry_versions_release_nonce ON entry_versions(json_extract(meta, '$.nonce'), entry_id) WHERE reason = 'rollup' AND instr(meta, '"digest-release"') > 0;
 
 -- Soft delete (4.0, T-0089.1.2). A forgotten entry waits here for
 -- TRASH_RETENTION_DAYS. Must stay in step with src/db/init.ts.

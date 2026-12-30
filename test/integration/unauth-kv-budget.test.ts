@@ -17,7 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
 vi.unmock("@cloudflare/workers-oauth-provider");
 import worker from "../../src/index";
-import { MAX_UNAUTH_KV_WRITES_PER_DAY, UNAUTH_KV_WRITE_COUNT_KEY } from "../../src/lib/unauth-kv-budget";
+import { UNAUTH_KV_WRITE_COUNT_KEY } from "../../src/lib/unauth-kv-budget";
+import { MAX_REGISTRATIONS_PER_DAY } from "../../src/lib/auth-rate-limit";
 import { ensureOAuthNoExpiryMigration, resetOAuthNoExpiryMigrationLatch } from "../../src/oauth/no-expiry-migration";
 import { makeMemoryKV, makeTestEnv } from "../helpers/make-env";
 import type { Env } from "../../src/env";
@@ -69,7 +70,8 @@ describe("unauthenticated KV writes are bounded", () => {
     expect(first.status).toBe(201);
 
     const putSpy = vi.spyOn(kv as unknown as { put: (...args: unknown[]) => Promise<void> }, "put");
-    for (let i = 1; i < MAX_UNAUTH_KV_WRITES_PER_DAY; i++) {
+    // The D1 daily registration cap is the lower of the two, so it binds first.
+    for (let i = 1; i < MAX_REGISTRATIONS_PER_DAY; i++) {
       expect((await register()).status).not.toBe(429);
     }
     const writesAtCap = putSpy.mock.calls.length;
@@ -85,7 +87,7 @@ describe("unauthenticated KV writes are bounded", () => {
     expect(putSpy.mock.calls.length).toBe(writesAtCap);
     expect(JSON.parse((await kv.get(UNAUTH_KV_WRITE_COUNT_KEY)) as string)).toEqual({
       date: expect.any(String),
-      count: MAX_UNAUTH_KV_WRITES_PER_DAY,
+      count: MAX_REGISTRATIONS_PER_DAY,
     });
   });
 });
