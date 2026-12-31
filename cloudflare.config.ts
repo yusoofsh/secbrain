@@ -63,6 +63,13 @@ export default defineConfig({
 				name: "secbrain",
 			}),
 			AI: bindings.ai({}),
+			AUTH_RATE_LIMITER: bindings.rateLimit({
+				namespace: "4250001",
+				simple: {
+					limit: 30,
+					period: 60,
+				},
+			}),
 		},
 	},
 });

@@ -45,7 +45,7 @@ const TRIGGER_DDL = new Map([...readFileSync(resolve(import.meta.dirname, "../..
 const INDEX_DDL = new Map([...readFileSync(resolve(import.meta.dirname, "../../db/schema.sql"), "utf8").matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)[\s\S]*?;/g)].map(m => [m[1], m[0].slice(0, -1).replace(/\bIF NOT EXISTS\s+/i, "")]));
 const SCHEMA_PROBE_RESULTS = [
   ...["entries", "edges", "insight_candidates", "workspaces", "users", "memberships",
-    "entry_events", "admin_events", "maintenance_cursor", "prompt_capsule_revisions", "projects",
+    "entry_events", "admin_events", "maintenance_cursor", "oauth_registration_count", "prompt_capsule_revisions", "projects",
     "push_subscriptions", "recall_log", "entry_versions", "entries_trash", "entries_fts", "entries_fts_vocab", "entry_counts", "tag_counts",
     "passkeys", "passkey_sessions"]
     .map(name => ({ kind: "table", name })),
@@ -57,7 +57,7 @@ const SCHEMA_PROBE_RESULTS = [
     "idx_recall_log_ws",
     "idx_entries_when", "idx_entries_task", "idx_entries_insight", "idx_entries_stale",
     "idx_entries_ledger", "idx_entries_standing", "idx_edges_legacy_workspace",
-    "idx_entry_versions_entry", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
+    "idx_entry_versions_entry", "idx_entry_versions_release_nonce", "idx_entries_trash_deleted", "idx_entries_trash_workspace_deleted",
     "idx_passkeys_user", "idx_passkey_sessions_user", "idx_passkey_sessions_expires"]
     .map(name => ({ kind: "index", name, definition: INDEX_DDL.get(name) })),
   ...["prompt_capsule_entry_insert", "prompt_capsule_entry_update",
@@ -115,6 +115,8 @@ export class D1Mock {
   users: any[] = [];
   workspaces: any[] = [];
   memberships: any[] = [];
+  /** The oauth_registration_count row. */
+  registrations = { day: "", n: 0 };
 
   /**
    * Vector id -> the row that listed it, remembered across statements (T-0089.1.1): the index still
@@ -736,6 +738,13 @@ export class D1Mock {
         return { meta: {} };
       },
       async first() {
+        // /oauth/register's daily cap: one row per day, no row back once it is full.
+        if (s.startsWith("INSERT INTO oauth_registration_count")) {
+          const [day, max] = args as [string, number];
+          const row = db.registrations;
+          if (row.day !== day) Object.assign(row, { day, n: 0 });
+          return row.n < max ? { n: ++row.n } : null;
+        }
         // ── ensureTenantBootstrap / resolveIdentity (tenancy) ──
         if (s.startsWith("SELECT id FROM workspaces WHERE kind")) {
           const kind = s.match(/kind = '(\w+)'/)?.[1];
@@ -1322,10 +1331,10 @@ export class D1Mock {
             .map((e: any) => ({ id: e.id, content: e.content, tags: e.tags, row_version: e.updated_at ?? e.created_at }));
           return { results };
         }
-        if (s.includes("SELECT id, content FROM entries WHERE id IN") || s.includes("SELECT id, content, tags, valid_until FROM entries WHERE id IN")) {
+        if (s.includes("SELECT id, content FROM entries WHERE id IN") || s.includes("SELECT id, content, tags, valid_until FROM entries WHERE id IN") || s.includes("SELECT id, content, tags, source, valid_until FROM entries WHERE id IN")) {
           const results = db.entries
             .filter((e: any) => args.includes(e.id))
-            .map((e: any) => ({ id: e.id, content: e.content, tags: e.tags, valid_until: e.valid_until ?? null }));
+            .map((e: any) => ({ id: e.id, content: e.content, tags: e.tags, source: e.source, valid_until: e.valid_until ?? null }));
           return { results };
         }
         if (s.includes("json_each(entries.tags)") && s.includes("HAVING count > 10")) {

@@ -110,12 +110,12 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // MOVED (merge of release/v4 1cbc817b into v4/gate-fx2): this lane's own round 3 NOT_HELD_SQL
   // swap and FX1's own finding-8 comment block are independently-tracked deltas from the same
   // base; recomputed against the real scanner output on the merged tree, not hand-combined.
-  "src/brief/compute.ts": [125, 133, 142, 157, 483, 486],
+  "src/brief/compute.ts": [126, 134, 143, 158, 484, 487],
   // MOVED (merge of release/v4 c870e5ac into v4/t34-w, T-0089.4.2): v4/t34-w's own class E
   // held-row exclusions and release/v4's own Track 2 lane B deltas shifted these; recomputed
   // against the real scanner output on the merged tree.
-  "src/compression/digest.ts": [146, 184, 258, 287, 297],
-  "src/insight/weekly.ts": [360],
+  "src/compression/digest.ts": [151, 189, 263, 292, 303],
+  "src/insight/weekly.ts": [363],
   // REMOVED mcp/server.ts:489 (T-0089.2.1 fix round, release/v4 d3b5b25c): the digest tool's read
   // now carries its own `validity: current` marker and predicate.
   "src/mcp/server.ts": [],
@@ -131,7 +131,9 @@ const SHARED_FILE_EXEMPT_LINES: Record<string, number[]> = {
   // the same base; recomputed against the real scanner output on the merged tree, not hand-combined.
   // MOVED -1 (7b69dde6 comment trim): a comment above admin.ts's own life filter shrank by 1 line.
   // MOVED by the /stats cache (src/lib/stats-cache.ts) and by top_tags now reading tag_counts, which dropped one entries read.
-  "src/routes/admin.ts": [642, 669, 713, 801, 826, 875, 924, 929, 1068, 1075, 1192, 1198, 1527, 1619, 1649, 1766],
+  // MOVED +4: the connection revoke in POST /team/members/token, above every one of these.
+  // MOVED +18 from 1489 on: POST /loops/move, below GET /loops.
+  "src/routes/admin.ts": [646, 673, 717, 805, 830, 879, 928, 933, 1072, 1079, 1196, 1202, 1549, 1641, 1671, 1788],
   // MOVED +8/+15/+16 by the /tags?counts=1 KV tally cache (src/tags/counts-cache.ts):
   // its import, tagCountsResponse helper and cache read/write added lines above each
   // of these reads; recomputed against the real scanner output.

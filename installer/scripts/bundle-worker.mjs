@@ -137,6 +137,7 @@ const manifest = {
   vectorizeMetric: VECTORIZE_METRIC,
   kvBinding: kv.binding,
   aiBinding: wrangler.ai.binding,
+  rateLimits: wrangler.ratelimits ?? [],
 };
 
 rmSync(outDir, { recursive: true, force: true });
