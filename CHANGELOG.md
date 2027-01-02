@@ -11,6 +11,24 @@ All notable changes to Second Brain are documented here. Version numbers match `
 **Fixes**
 
 - Recall with a tag or project filter is faster when many memories match. It loads their vectors six batches at a time, not one after another. Results do not change.
+- Searching with a month and day but no year, such as "on August 17" or "around August 17", now looks at the most recent one. Before, it always meant the current year, so after New Year most of these searches looked at a date still to come and found nothing (#510).
+
+## [4.2.8] - 2026-12-31
+
+**New**
+
+- The desktop app can finish a first setup that failed partway. Before, if setup stopped after creating storage, or you deleted the `second-brain` Worker to start over, the app refused to continue because the storage names were taken. Create and Find now offer to finish setup with what was left behind. The app asks before it reuses storage it has no record of creating, and it deletes nothing in Cloudflare. It refuses storage that holds saved memories or other data, belongs to a team, or is used by another Worker (#500, #502).
+
+**Fixes**
+
+- Forgetting a memory or marking it Wrong now also removes automatic digests and pending insights built on it from recall, the brief, and the other places they showed up. The digest's other memories return to normal and can join a new digest, which leaves out the one you removed. Digests you edited or marked Trusted stay visible with a warning. Digests that were already flagged before this update are cleaned up by the nightly job, up to 8 a night (#496).
+- A memory marked Wrong is no longer included in new digests (#494).
+- Notion and calendar sync no longer bring back a memory you deleted when its page or event is edited later. If you restore the memory from the trash, it keeps syncing. A page or event that is removed at the source and later comes back is still saved again (#495).
+- A date that doesn't exist is now also refused when it includes a time zone, such as `2026-02-30T09:00Z`, both for reminders and for the dates a memory was true from and until. Reminders with a time zone must now use an ISO date and time, so `Jun 15 2026 09:00:00 GMT-0500`, which used to work, returns an error. Thanks to @Haasini-kudala (#492).
+- The Codex CLI hooks installer follows `CODEX_HOME`. Before, it always wrote to `~/.codex/hooks.json`, which Codex doesn't read when `CODEX_HOME` points somewhere else. If you installed the hooks that way before, the old entry in `~/.codex/hooks.json` stays there and can be deleted by hand (#499).
+- The instruction files for Claude, ChatGPT, Codex CLI, Cursor, Devin and OpenCode no longer describe teams with old version 3.0.0 wording, and all give the same current guidance. To pick them up, run `./scripts/connect-ai-clients.sh` again for Claude Code and Codex CLI, or paste the new file into the other tools (#501, #506).
+- The tips that `connect-ai-clients` prints when it finishes no longer mention version 3.0.0. They say to run the script again after an upgrade (#507).
+- The dates a memory was true from and until, and the date for an as-of search, now accept the same date and time formats as reminders. Before, `2026-06-15 09:00:00+02:00`, with a space instead of a `T`, or a time with more than three decimal places worked for a reminder but was refused for the others (#505).
 
 ## [4.2.7] - 2026-12-27
 
