@@ -508,6 +508,7 @@ const SECOND_BRAIN_TABLES: &[&str] = &[
     "push_subscriptions",
     "passkeys",
     "passkey_sessions",
+    "tag_counts",
     "recall_log",
     "entry_versions",
     "entries_trash",
