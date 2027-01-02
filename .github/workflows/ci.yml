@@ -165,6 +165,8 @@ jobs:
   # and WebView2 are provided by the OS and the runner image), so there is no
   # apt list here to drift out of step with a runner upgrade.
   desktop:
+    # Off by default: set the repository variable DESKTOP_CI to true to use macOS and Windows runners.
+    if: vars.DESKTOP_CI == 'true'
     strategy:
       # Report both platforms. Without this a macOS failure cancels the Windows
       # job and hides whatever it would have found.
@@ -220,6 +222,8 @@ jobs:
   # code comes back. No secrets: it uses a dummy credential for a port nothing
   # listens on.
   hooks-windows:
+    # Off by default: set the repository variable DESKTOP_CI to true to use macOS and Windows runners.
+    if: vars.DESKTOP_CI == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
