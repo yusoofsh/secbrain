@@ -23,10 +23,11 @@ const ALL_FILES = {
   CODEX: readInstructions("CODEX_INSTRUCTIONS.md"),
   CURSOR: readInstructions("CURSOR_INSTRUCTIONS.md"),
   DEVIN: readInstructions("DEVIN_INSTRUCTIONS.md"),
+  OPENCODE: readInstructions("OPENCODE_INSTRUCTIONS.md"),
   CHATGPT: readInstructions("CHATGPT_INSTRUCTIONS.md"),
 } as const;
 
-const FULL_PROVIDERS = ["CLAUDE", "CODEX", "CURSOR", "DEVIN"] as const;
+const FULL_PROVIDERS = ["CLAUDE", "CODEX", "CURSOR", "DEVIN", "OPENCODE"] as const;
 
 /** Every MCP tool a team-aware client should know about. */
 let MCP_TOOLS: string[];
@@ -92,8 +93,10 @@ describe("AI instruction files — team workspace coverage", () => {
     describe(label, () => {
       const text = ALL_FILES[label];
 
-      it("documents v3.0.0 single-team default", () => {
-        expect(text).toMatch(/v3\.0\.0.*one shared team/i);
+      it("documents the single-team default", () => {
+        expect(text).toMatch(/one shared team/i);
+        expect(text).not.toMatch(/v3\.0\.0/);
+        expect(text).not.toMatch(/Team Edition/);
       });
 
       it("lists all MCP memory tools including list_teams", () => {
@@ -125,13 +128,13 @@ describe("AI instruction files — team workspace coverage", () => {
 
   for (const label of FULL_PROVIDERS) {
     it(`${label}: has a dedicated Team workspaces section`, () => {
-      expect(ALL_FILES[label]).toMatch(/Team workspaces \(Team Edition\)/);
+      expect(ALL_FILES[label]).toMatch(/Team workspaces:/);
     });
   }
 
   it("keeps full-provider team guidance aligned on core rules", () => {
     const teamRules = [
-      /v3\.0\.0.*one shared team/i,
+      /one shared team/i,
       /Call \*\*list_teams\*\* before writing to company/i,
       /never the display name/i,
       /\[primary\]/i,
