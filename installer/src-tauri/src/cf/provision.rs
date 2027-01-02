@@ -506,6 +506,8 @@ const SECOND_BRAIN_TABLES: &[&str] = &[
     "oauth_registration_count",
     "projects",
     "push_subscriptions",
+    "passkeys",
+    "passkey_sessions",
     "recall_log",
     "entry_versions",
     "entries_trash",
